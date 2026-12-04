@@ -27,3 +27,40 @@ output_*
 datasets/
 .venv/
 *.sh
+
+# FYP: model weights and computational artifacts
+*.safetensors
+*.bin
+*.ckpt
+*.gguf
+*.h5
+*.parquet
+*.arrow
+*.tar.gz
+
+# FYP: caches and local environments
+.cache/
+.huggingface/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+venv/
+env/
+
+# FYP: generated computational outputs
+checkpoints/
+checkpoint-*/
+outputs/
+runs/
+wandb/
+raw_results/
+
+# FYP: credentials and temporary diagnostics
+.env.*
+*.token
+*.pem
+*.key
+secrets.yaml
+secrets.json
+.git_inspection_*.log
+.git_preparation_*.log

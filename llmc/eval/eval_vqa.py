@@ -1,5 +1,6 @@
 import random
 import time
+from argparse import Namespace
 from typing import List, Optional, Union
 
 import numpy as np
@@ -89,10 +90,9 @@ class VQAEval:
         datetime_str: str = get_datetime_str(),
         cli_args=None,
     ):
-        # import argparse
-        # cli_args = argparse.Namespace(
-        #     process_with_media=True,
-        # )
+        # lmms-eval v0.3.5 reads this flag during Qwen2.5-VL scoring.
+        if cli_args is None and llmc_model.eval_name == 'Qwen2_5VLEval':
+            cli_args = Namespace(process_with_media=True)
 
         model = llmc_model.eval_name
         model_args = 'pretrained=' + self.model_path + ',device_map=auto'

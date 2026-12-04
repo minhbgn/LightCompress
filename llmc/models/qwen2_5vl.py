@@ -21,8 +21,7 @@ from .qwen2vl import Qwen2VL
 #  settings for qwen2_5_vl:
 #  pip install transformers==4.51.3
 #  pip install git+https://github.com/EvolvingLMMs-Lab/lmms-eval.git@v0.3.5
-#  And you should add the following at line 92 of llmc/eval/eval_vqa.py:
-#  import argparse; cli_args = argparse.Namespace(process_with_media=True)
+#  VQAEval supplies process_with_media=True when this adapter has no cli_args.
 
 
 @MODEL_REGISTRY
@@ -177,7 +176,7 @@ try:
                 self.reasoning_prompt = None
             self.processor = AutoProcessor.from_pretrained(
                 pretrained,
-                ax_pixels=max_pixels,
+                max_pixels=max_pixels,
                 min_pixels=min_pixels
             )
             self._tokenizer = AutoTokenizer.from_pretrained(pretrained)

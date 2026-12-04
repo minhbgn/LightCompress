@@ -34,8 +34,16 @@ class FastV(TokenReductionModule):
 
         @prefill_wrapper
         def update_output_attentions_hook(module, args, kwargs, pruning_paras):
-            kwargs['output_attentions'] = True
-            pruning_paras['attn_scores'] = module.__class__.forward(module, *args, **kwargs)[1]
+            # The attention probe must not append the prompt to the live KV
+            # cache: the normal layer forward below will populate it once.
+            probe_kwargs = dict(kwargs, output_attentions=True)
+            if 'past_key_value' in probe_kwargs:
+                probe_kwargs['past_key_value'] = None
+            if 'use_cache' in probe_kwargs:
+                probe_kwargs['use_cache'] = False
+            pruning_paras['attn_scores'] = module.__class__.forward(
+                module, *args, **probe_kwargs
+            )[1]
             kwargs['output_attentions'] = False
             return args, kwargs
 
