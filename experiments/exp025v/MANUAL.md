@@ -1,33 +1,320 @@
 # EXP-025V manual protocol · 26 December 2026
 
-## Three GPU commands
+## Setup in order
 
-Use one foreground command per phase from the LightCompress root on the asset machine. The [launcher](batch.py) switches interpreters, starts a fresh worker per measurement, passes verified export locations forward, checks receipts, and aggregates each completed matrix. It stops at the first failure. The three commands are interactive. Never pipe a sequence of answers into them.
+Run these Bash blocks manually on the asset machine, one at a time. Stop on the first failure. This guide gives commands for future approved work. It grants no permission to install, acquire assets, access calibration or benchmark data, run GPUs or score. Preserve existing environments and any checkout in use.
 
-These instructions grant no permission for installation, asset acquisition, GPU work, calibration, scoring or 13B. Use each command only after the relevant scope, inputs, budget and allocation have been approved. Leave existing environments and any checkout in use untouched. Keep V3 separate.
+| Goal | Steps |
+|---|---|
+| V0, no weights or datasets | [1. Paths](#1-paths-and-source-checks) → [2. Environments](#2-create-two-fresh-environments) → [3. Resolve and install](#3-review-and-install-dependencies) → [4. Verify](#4-verify-both-environments) → [V0](#three-gpu-commands) |
+| V1 | [5. Acquire next7](#5-shared-model-assets) → [6. Prepare V1 inputs](#6-private-layout-for-v1-and-v2) → [V1](#three-gpu-commands) |
+| V2 | Repeat steps 5–6 for the approved 1.5 sizes and suites → [V2](#three-gpu-commands) |
+| Existing setup or interrupted run | Repeat steps 1 and 4, then [inspect](#manual-inspection) or [resume](#interruption-and-resume). Skip environment creation and downloads. |
 
-### One-time setup
+### 1. Paths and source checks
 
-Use the two isolated environments described [below](#environment-design-for-later-review). Set the following in the same Bash session, replacing the example interpreter paths with the actual absolute paths. Use the physical GPU index authorized by the scheduler. Keep enough time for setup, review and shutdown outside the worker ceilings.
+Use the same shell throughout. Change the storage roots here if the allocation differs. Keep inputs, environments and setup records outside Git. No Conda activation is needed. The launcher starts the runtime interpreter and switches to the export interpreter for calibration and simulated quality workers.
 
 ```bash
 cd /raid/bgnminh/Distillation/reproduction/LLMC
-export RUNTIME_PY=/raid/bgnminh/envs/exp025v-vllm085/bin/python
-export EXP025V_EXPORT_PY=/raid/bgnminh/envs/exp025v-export/bin/python
-export INPUTS=/raid/bgnminh/exp025v-private
-export BATCH=experiments.exp025v.batch
 umask 077
-test -x "$RUNTIME_PY" && test -x "$EXP025V_EXPORT_PY" &&
+export PYTHONNOUSERSITE=1
+unset PYTHONPATH PYTHONHOME
+export ENVROOT=/raid/bgnminh/envs
+export EXP025V_EXPORT_PY="$ENVROOT/exp025v-export/bin/python"
+export RUNTIME_PY="$ENVROOT/exp025v-vllm085/bin/python"
+export INPUTS=/raid/bgnminh/exp025v-private
+export VLM_MODEL_ROOT=/raid/bgnminh/model_assets/llava
+export BATCH=experiments.exp025v.batch
+export VDIR="$PWD/experiments/exp025v"
+command -v conda && command -v git && command -v cuobjdump && command -v cu++filt
+df -h /raid/bgnminh
+git -C ../.. ls-tree HEAD reproduction/GRACE reproduction/LLMC
+git -C ../GRACE rev-parse HEAD
+git rev-parse HEAD
+test -f "$VDIR/batch.py" &&
   test -f ../../integration/exp025v/operator_comparison.py &&
   test -f ../GRACE/experiments/native_ptq/kernels.py &&
-  command -v cuobjdump && command -v cu++filt
-read -rp 'Assigned physical GPU index > ' GPU_INDEX
-# Set these before the respective phase, using the approved allocation
-read -rp 'V1 minutes available > ' V1_MIN
-read -rp 'V2 minutes available > ' V2_MIN
+  echo 'Launcher, adapter and kernels present'
 ```
 
-Stop if any prerequisite check fails. V0-C needs the parent-owned operator adapter as well as both pinned submodules. V0 needs no model or data. Before V1 and V2, prepare the corresponding [private layout](#private-layout-for-v1-and-v2) and set `V1_MIN` and `V2_MIN` to approved minutes available for that invocation. Read the generated schedule, input hashes and environment inventories before typing the phase name. An empty response stops the sequence.
+Compare both child HEADs with the parent Gitlinks. Stop on a mismatch or missing file. V0-C needs the **parent** adapter in addition to the LLMC and GRACE checkouts. CUDA disassembly tools must be on PATH. Use the site's CUDA toolkit module if needed. An installed Torch wheel alone does not supply all inspection tools.
+
+### 2. Create two fresh environments
+
+Only after environment approval, create these new prefixes. This example uses Conda with Python 3.11 on Linux x86-64. Never repurpose an existing prefix. If it already exists, inspect it in step 4 or select new paths in step 1.
+
+```bash
+(
+  set -eu
+  for role in export vllm085; do
+    prefix="$ENVROOT/exp025v-$role"
+    if [[ -e "$prefix" || -L "$prefix" ]]; then echo "Already exists $prefix"; exit 1; fi
+  done
+  mkdir -p "$ENVROOT" "$INPUTS"
+  for role in export vllm085; do
+    conda create --yes --prefix "$ENVROOT/exp025v-$role" 'python=3.11' 'pip>=24'
+  done
+)
+"$EXP025V_EXPORT_PY" -V && "$RUNTIME_PY" -V
+```
+
+### 3. Review and install dependencies
+
+**Candidate recipe, pending resolution on the server.** The [export pins](environments/export.constraints.txt) and [runtime pins](environments/vllm085.constraints.txt) are not complete locks. Both roles need LightCompress imports. The runtime also needs the pinned evaluator for packed V2. Use the checked-out LLMC package from this directory. The generic upstream requirements include qtorch and a different evaluator version. The earlier environment had an import abort with qtorch, which these integer paths do not require.
+
+**3a. Stage the CUDA wheels and prepare a private setup directory.** This needs download approval. The following uses the [PyTorch 2.6 CUDA 12.4 index](https://pytorch.org/get-started/previous-versions/) and the [vLLM 0.8.5 CUDA build](https://docs.vllm.ai/en/v0.8.5/getting_started/installation/gpu.html). The download command fetches only the named wheels. Pip resolves dependencies in the following step.
+
+```bash
+export SETUP_DIR="$(mktemp -d "$INPUTS/setup-XXXXXXXX")"
+echo "$SETUP_DIR"
+(
+  set -eu
+  test -d "$SETUP_DIR"
+  mkdir "$SETUP_DIR/wheels"
+  "$RUNTIME_PY" -m pip download --only-binary=:all: --no-deps \
+    --index-url https://download.pytorch.org/whl/cu124 \
+    --dest "$SETUP_DIR/wheels" 'torch==2.6.0+cu124' \
+    'torchvision==0.21.0+cu124' 'torchaudio==2.6.0+cu124'
+  sha256sum "$SETUP_DIR"/wheels/*.whl > "$SETUP_DIR/wheels.sha256"
+  cat "$SETUP_DIR/wheels.sha256"
+)
+```
+
+**3b. Resolve both stacks first.** Pip dry runs can download packages and execute build metadata hooks. Use only approved package sources. Keep reports private. The [evaluator revision](https://github.com/EvolvingLMMs-Lab/lmms-eval/blob/f7a6d6bf6b1622e08ebf5336a48f98e69d503ea6/pyproject.toml) declares version 0.3.4. The runner verifies the VCS commit via `direct_url.json`. The extra compatibility pins below are starting choices for the historical Transformers and NumPy stack.
+
+```bash
+exp025v_packages() (
+  set -eu
+  test -n "${SETUP_DIR:?}" && test -d "$SETUP_DIR/wheels" || exit 1
+  role="$1"
+  action="$2"
+  case "$role" in
+    export) py="$EXP025V_EXPORT_PY" ;;
+    vllm085) py="$RUNTIME_PY" ;;
+    *) exit 2 ;;
+  esac
+  case "$action" in
+    preview) opts=(--dry-run) ;;
+    install) test -s "$SETUP_DIR/$role-preview.json" || exit 1; opts=() ;;
+    *) exit 2 ;;
+  esac
+  report="$SETUP_DIR/$role-$action.json"
+  test ! -e "$report" || exit 1
+  sha256sum -c "$SETUP_DIR/wheels.sha256" || exit 1
+  "$py" -m pip install "${opts[@]}" --report "$report" \
+    --find-links "$SETUP_DIR/wheels" --only-binary=vllm,xformers,torch,torchvision,torchaudio \
+    -r "$VDIR/environments/$role.constraints.txt" \
+    'lmms-eval @ git+https://github.com/EvolvingLMMs-Lab/lmms-eval.git@f7a6d6bf6b1622e08ebf5336a48f98e69d503ea6' \
+    'numpy==1.26.4' 'opencv-python-headless==4.11.0.86' \
+    'datasets==3.5.0' 'pyarrow==19.0.1' 'peft==0.15.2' \
+    'diffusers==0.33.1' 'sentence-transformers==4.1.0' \
+    'qwen-vl-utils==0.0.11' 'librosa>=0.10.2' \
+    accelerate safetensors pillow loguru psutil easydict sentencepiece imageio \
+    einops timm tiktoken protobuf zstandard
+)
+exp025v_packages export preview && exp025v_packages vllm085 preview
+```
+
+Inspect both `*-preview.json` reports, particularly wheel sources, hashes, the CUDA suffix, evaluator commit, vLLM and xformers. Avoid sharing reports with private URLs. If resolution fails, keep the error for review. Do not bypass dependency checks. The `-r` switch intentionally installs all the role pins. A constraints-only `-c` switch would leave some absent.
+
+**3c. After reviewing the plans and obtaining installation approval**, run in the same shell. A preview does not lock the resolver. Compare the final reports to the previews.
+
+```bash
+(
+  set -eu
+  exp025v_packages export install
+  exp025v_packages vllm085 install
+  for role in export vllm085; do
+    "$ENVROOT/exp025v-$role/bin/python" -m pip freeze --all > "$SETUP_DIR/$role-freeze.txt"
+  done
+)
+```
+
+### 4. Verify both environments
+
+The launcher inventories both roles even for V0. These checks hide the GPU for each import process only. They do not load weights. The GPU extension and actual kernel launches are checked separately by V0.
+
+```bash
+(
+  set -eu
+  for role in export vllm085; do
+    py="$ENVROOT/exp025v-$role/bin/python"
+    "$py" -m pip check
+    "$py" -B -m experiments.exp025v.run inventory "$role"
+    CUDA_VISIBLE_DEVICES='' HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 "$py" -B - "$role" <<'PY'
+import sys, torch
+from experiments.exp025v.environment import inventory, scorer_identity
+role = sys.argv[1]
+errors = inventory(role)['errors']
+if errors or torch.version.cuda != '12.4':
+    raise SystemExit((errors, torch.version.cuda))
+from llmc.compression.token_reduction.fastv import FastV
+from llmc.compression.quantization import GPTQ, IntegerQuantizer, SmoothQuant
+if role == 'export':
+    from llmc.models.llama import Llama
+    from llmc.data.dataset.specified_preproc import txt_general_preproc, wikitext2_gptq
+else:
+    import vllm
+print(role, sys.executable, torch.__version__, scorer_identity())
+PY
+  done
+  "$RUNTIME_PY" -B -m "$BATCH" v0 --preview
+)
+```
+
+Expect both `pip check` calls to pass, `errors` to be empty and two preview workers. `gpu_verified: false` is expected. Stop on errors including Decord metadata or registry imports. Record the exact failure before changing any pin. **V0 is now the next GPU command.** [Jump to V0](#three-gpu-commands) after approval. No model downloads are needed for it.
+
+<a id="shared-model-assets"></a>
+
+### 5. Shared model assets
+
+Only after download approval, check model terms, disk quota and project access to `$VLM_MODEL_ROOT`. Use an approved shared directory outside Git. Keep cached and raw assets off the laptop. The current shell uses a private umask. If the models must be shared across lab accounts, use the lab's approved group permissions on the model root and snapshots only.
+
+| Phase | Key | Hugging Face repository |
+|---|---|---|
+| V1 | next7 | [llava-hf/llava-v1.6-vicuna-7b-hf](https://huggingface.co/llava-hf/llava-v1.6-vicuna-7b-hf/tree/main) |
+| V2 | v15-7 | [llava-hf/llava-1.5-7b-hf](https://huggingface.co/llava-hf/llava-1.5-7b-hf/tree/main) |
+| V2-C | v15-13 | [llava-hf/llava-1.5-13b-hf](https://huggingface.co/llava-hf/llava-1.5-13b-hf/tree/main) |
+
+**5a. Resolve and review one revision.** Repeat 5a–5c separately for each needed key. Use the same shell for these blocks. Set `MODEL_KEY` to `next7` first. For an existing approved snapshot you can set its stored revision directly and skip the download.
+
+```bash
+export MODEL_KEY=next7
+"$RUNTIME_PY" -B - <<'PY'
+import os
+from huggingface_hub import HfApi
+from experiments.exp025v.contracts import MODELS
+repo = MODELS[os.environ['MODEL_KEY']][0]
+info = HfApi().model_info(repo, files_metadata=True)
+print(repo, info.sha)
+for f in info.siblings:
+    print(f.rfilename, f.size)
+PY
+read -rp 'Reviewed 40-hex commit > ' REVIEWED_REVISION
+export REVIEWED_REVISION
+```
+
+**5b. Download the selected files at the reviewed commit** with [Hugging Face snapshot_download](https://huggingface.co/docs/huggingface_hub/v0.30.2/en/guides/download). The command refuses an existing destination. Inspect any partial download before deciding how to recover it.
+
+```bash
+"$RUNTIME_PY" -B - <<'PY'
+from pathlib import Path
+from huggingface_hub import snapshot_download
+from experiments.exp025v.contracts import MODELS
+import os, re
+repo = MODELS[os.environ['MODEL_KEY']][0]
+revision = os.environ['REVIEWED_REVISION']
+if not re.fullmatch('[a-f0-9]{40}', revision):
+    raise ValueError('Expected an immutable revision')
+out = Path(os.environ['VLM_MODEL_ROOT']) / repo.split('/')[-1] / revision
+out.mkdir(parents=True, exist_ok=False)
+snapshot_download(repo_id=repo, revision=revision, local_dir=out,
+                  allow_patterns=['*.safetensors','*.json','*.model','*.txt','*.jinja','*.md'])
+print(out)
+PY
+```
+
+**5c. Verify the offline snapshot and save its receipt.** This calls the same scanner as `run assets`. It reads every shard and can take time. Compare the file list and available hashes with acquisition records. A local directory name alone cannot prove remote origin. Keep the printed identity separate from the revision.
+
+```bash
+"$RUNTIME_PY" -B - <<'PY'
+import os
+from pathlib import Path
+from experiments.exp025v.assets import inspect
+from experiments.exp025v.contracts import write
+key = os.environ['MODEL_KEY']
+path, meta = inspect(key, os.environ['VLM_MODEL_ROOT'], os.environ['REVIEWED_REVISION'])
+receipt = Path(os.environ['INPUTS']) / (key + '-assets.json')
+print(path, meta['identity'], sorted(meta['files']))
+write(receipt, meta)
+print(receipt)
+PY
+```
+
+### 6. Private layout for V1 and V2
+
+**6a. Generate the phase config** after inspecting its model receipts. Use `PHASE=v1` for NeXT or `PHASE=v2` for both 1.5 sizes. To restrict V2 to 7B set `ONLY_7B=1`. The generator fills in the revision and model identity automatically and refuses to overwrite files. If a config already exists, review it in place.
+
+```bash
+export PHASE=v1
+export ONLY_7B=0
+mkdir -p "$INPUTS"/{next7,v15-7,v15-13,pilot,full}
+"$RUNTIME_PY" -B - <<'PY'
+import json, os
+from pathlib import Path
+from experiments.exp025v.contracts import HERE, MODELS, read
+from experiments.exp025v.batch import layout
+base = Path(os.environ['INPUTS'])
+phase = os.environ['PHASE']
+if phase not in ('v1', 'v2'):
+    raise ValueError('Expected v1 or v2')
+cfg = read(HERE/'examples'/(phase+'.json'))
+cfg['root'] = os.environ['VLM_MODEL_ROOT']
+if phase == 'v2' and os.environ['ONLY_7B'] == '1':
+    del cfg['models']['v15-13']
+for key in cfg['models']:
+    receipt = read(base/(key+'-assets.json'))
+    if receipt['repo'] != MODELS[key][0]:
+        raise ValueError('Wrong asset receipt')
+    cfg['models'][key] = dict(revision=receipt['revision'], model_id=receipt['identity'])
+layout(phase, cfg)
+with (base/(phase+'.json')).open('x') as out:
+    print(json.dumps(cfg, indent=2), file=out)
+print(json.dumps(cfg, indent=2))
+PY
+```
+
+**6b. Prepare private inputs** only for the approved phase. The model downloads do not supply evaluation data. Use the same exclusion manifest for calibration and evaluation.
+
+1. For each model, create [image.json](#private-request-format) with the image and its rendered prompt.
+2. Run the [calibration helper](#calibration-and-export) once for each approved pair. Use `next7` with `sq` for V1. For V2 use `sq` and `gptq` separately on each selected 1.5 model.
+3. Only for V2, run [suite preparation](#table-10-inputs-and-aggregation) once for the pilot and once per full suite. Reuse those six files across the selected models and modes.
+
+```text
+$INPUTS/
+  next7-assets.json                    verified model receipt
+  v1.json                              generated V1 config
+  next7/{image,sq}.json
+  v15-7-assets.json
+  v15-13-assets.json                   only for the larger scope
+  v2.json                              generated V2 config
+  v15-7/{image,sq,gptq}.json
+  v15-13/{image,sq,gptq}.json          only for the larger scope
+  pilot/gqa.json                       scope pilot, original arm
+  full/{gqa,mmbench_en_dev,mme,pope,textvqa_val}.json
+```
+
+Review [V1](examples/v1.json) and [V2](examples/v2.json) timeout defaults before use. They are illustrative per-worker ceilings in minutes. Geometry and ladder are capped at 20 and 30 minutes respectively. The sum of all ceilings is neither expected cost nor authorization. Set `modes` to `["packed"]` to omit simulated scoring. The parity diagnostic still checks both representations.
+
+**6c. Check the config and required files.** This block only checks that each input exists and is nonempty. It does not validate the benchmark content or start a worker.
+
+```bash
+"$RUNTIME_PY" -B -m "$BATCH" "$PHASE" "$INPUTS/$PHASE.json" --preview
+"$RUNTIME_PY" -B - <<'PY'
+import os
+from pathlib import Path
+from experiments.exp025v.batch import input_name, layout, schedule
+from experiments.exp025v.contracts import read
+base, phase = Path(os.environ['INPUTS']), os.environ['PHASE']
+models, modes, _ = layout(phase, read(base/(phase+'.json')))
+for name in sorted({input_name(j) for j in schedule(phase, models, modes)}):
+    path = base/name
+    if not path.is_file() or not path.stat().st_size:
+        raise SystemExit(f'Missing or empty {path}')
+    print('Found', path)
+PY
+```
+
+## Three GPU commands
+
+Run one phase at a time in the shell from step 1. Use an approved idle A100 40 GB, six assigned CPU cores and more than 52 GiB available host and cgroup memory. See [resource checks](#resource-checks-and-individual-diagnostics). Use the physical GPU index authorized by the scheduler. The [launcher](batch.py) starts a fresh worker per measurement, passes verified export locations forward, checks receipts and aggregates each completed matrix. Read the schedule, input hashes and environment inventories before typing the phase name. An empty response stops progression. Never pipe answers into the launcher.
+
+```bash
+read -rp 'Assigned physical GPU index > ' GPU_INDEX
+```
+
+The V1/V2 budget starts after phase confirmation and includes subsequent review time. The launcher checks that the next worker's ceiling fits before dispatch. Allow extra time for process startup, checks and shutdown. The scheduler allocation is the outer limit. If budget runs short, use the [resume instructions](#interruption-and-resume).
 
 **1 · V0 — kernel feasibility and matched operators**
 
@@ -40,6 +327,7 @@ Type `v0` after inspection. Two workers have separate 15-minute ceilings. V0-C s
 **2 · V1 — NeXT 7B, SmoothQuant and Figure 3**
 
 ```bash
+read -rp 'Approved V1 minutes available > ' V1_MIN
 "$RUNTIME_PY" -B -m "$BATCH" v1 "$INPUTS/v1.json" --gpu "${GPU_INDEX:?}" \
   --budget "${V1_MIN:?}" --approve gpu calibration
 ```
@@ -49,6 +337,7 @@ Type `v1` to run geometry, export and parity. Review the diagnostics, then type 
 **3 · V2 — LLaVA-1.5 7B and 13B, Table 10**
 
 ```bash
+read -rp 'Approved V2 minutes available > ' V2_MIN
 "$RUNTIME_PY" -B -m "$BATCH" v2 "$INPUTS/v2.json" --gpu "${GPU_INDEX:?}" \
   --budget "${V2_MIN:?}" --approve gpu calibration scoring 13b
 ```
@@ -56,32 +345,6 @@ Type `v1` to run geometry, export and parity. Review the diagnostics, then type 
 Use this scope only with separate permission for both sizes and scoring. Type `v2` to start. Each model has five setup workers for geometry, SQ export and parity, GPTQ export and parity. For each mode, inspect parity before typing `pilot-packed` or `pilot-simulated`. The pilot uses a separate original-model GQA sample. Inspect the measured pilot before typing `full-packed` or `full-simulated` for the corresponding 30 cells. The launcher requests `13b` after the 7B matrices and before the first 13B worker. Decline if that cost or scope has not been approved. The pilot cannot estimate all task lengths or quantized throughput.
 
 The two-size, two-mode example runs **134 workers** in sequence. Packed-only runs 72. For 7B alone remove the `v15-13` entry and the `13b` approval word. Change `modes` to `["packed"]` for packed-only. A smaller group is a separate scope. Keep both sizes in the original config if planning to pause and resume at the 13B checkpoint. The launcher fingerprints all configured input manifests before the first worker, so only include approved inputs.
-
-### Private layout for V1 and V2
-
-```bash
-# On the asset machine after approval for private input preparation
-mkdir -p "$INPUTS"/{next7,v15-7,v15-13,pilot,full}
-cp -n experiments/exp025v/examples/v1.json "$INPUTS/v1.json"
-cp -n experiments/exp025v/examples/v2.json "$INPUTS/v2.json"
-```
-
-Outside the repositories, place each approved JSON file as shown. Only the config paths are passed to the corresponding commands. Use the [model acquisition instructions](#shared-model-assets), [single-image format](#private-request-format), [calibration helper](#calibration-and-export) and [suite preparation](#table-10-inputs-and-aggregation) below.
-
-```text
-$INPUTS/
-  v1.json                         copy examples/v1.json and edit
-  next7/{image,sq}.json
-  v2.json                         copy examples/v2.json and edit
-  v15-7/{image,sq,gptq}.json
-  v15-13/{image,sq,gptq}.json
-  pilot/gqa.json                  scope pilot, original arm
-  full/{gqa,mmbench_en_dev,mme,pope,textvqa_val}.json
-```
-
-[Example V1](examples/v1.json) and [example V2](examples/v2.json) contain dummy snapshot identities. Replace each revision and model_id with the reviewed commit and the identity printed by `run assets`. The zero placeholders work only for previews. Review every example timeout. They are illustrative per-worker ceilings in minutes. Geometry and ladder are capped at 20 and 30 minutes respectively. A full run can be expensive. The summed ceilings are neither expected cost nor authorization.
-
-The V1/V2 budget starts after initial phase confirmation and includes subsequent review time. The launcher checks that the next worker's ceiling fits before dispatch. Allow extra margin for process startup, checks and shutdown. Each existing worker watchdog remains active. The scheduler allocation is the outer limit. If budget runs short, use the verified prefix and resume instructions below.
 
 ### Manual inspection
 
@@ -145,12 +408,6 @@ python -B -m unittest discover -s experiments/exp025v/tests -t .
 
 Batch previews expand the schedule from the config alone. Individual request previews also hash code. They do not open its referenced data or require GPU libraries. Inventory reports missing packages without trying to install anything. Torch tests skip on a Python interpreter without Torch. The local CPU run used a separate existing CPU Torch environment. Tests use fabricated data only. They exercise the pinned FastV hook and integer quantizer with unrelated imports stubbed.
 
-### Environment design for later review
-
-Use two new Linux x86-64 Python 3.11 environments under an approved external storage root. [Export constraints](environments/export.constraints.txt) and [runtime constraints](environments/vllm085.constraints.txt) are candidate pins. Resolve and inspect the complete dependency plan before installation. Preserve all existing locks. The export environment needs the historical LLMC import stack including EasyDict, accelerate, loguru, safetensors, numpy, Pillow, psutil, the model registry dependencies and compatible lmms-eval. Preserve the earlier qtorch exclusion. The upstream generic lmms-eval 0.3.0 pin differs from our historical revision. For quality, require the VCS installation of lmms-eval at commit `f7a6d6bf6b1622e08ebf5336a48f98e69d503ea6` with direct_url.json in each scoring environment. The runner binds that commit and the scorer file hashes. Review scorer imports offline before use.
-
-The runtime uses the vLLM 0.8.5 CUDA 12.4 extension directly with the HF graph. Include dependencies for the pinned token reduction registry, LLMC quantization modules for simulated parity, loguru, Pillow, numpy, safetensors, psutil and accelerate. Verify `pip check`, cuobjdump and cu++filt availability, the CUDA driver, profiler permissions, and the wheel SHA-256. Keep a private package lock. The direct operator path allocates no vLLM engine pool. A vLLM server or native engine run would be a different comparison.
-
 ### Resource checks and individual diagnostics
 
 Use six assigned CPU cores, one idle assigned A100 40 GB, and more than 52 GiB available host and cgroup memory. Enforce the approved scheduler allocation. The parent checks device ownership, host RSS, device usage and elapsed time. Stop with Ctrl+C. The worker caps allocations at the lower of 36 GiB and 90% of capacity. Stop and review any resource pressure, changed identities, missing native launch proof, numerical mismatch, invalid media geometry, failed cache checks or nonfinite output. Preserve failures. The following low-level commands are for a separately approved diagnostic. Skip them when using the three phase commands.
@@ -169,38 +426,29 @@ Replace the request for subsequent approved stages. Supply exactly the approval 
 
 V0-B checks all four Qwen shapes at 512, ten tails and 1, plus three Vicuna shapes at synthetic 2,487, 1,243 and 1. FP16 and BF16 output are separate. A trace must map uniquely to signed IMMA in the SM80 binary. Profiler symbol truncation, stripped symbols or an unsupported tooling version can stop this check. Review the private trace and disassembly before changing it. V0-C uses the same validated runtime binary and the unchanged GRACE kernel file. Review the binary hash against V0-B. It compares seven synthetic GEMMs with precomputed codes, independent conversion and shared conversion. Native vLLM conversion is a separate arm. Repeated CUDA event timing uses five warmups and seven batches of twenty. This stage measures no video or trained model.
 
-## Shared model assets
-
-Proposed root on the asset machine is `/raid/bgnminh/model_assets/llava`. Grant only the intended project access. The [NeXT Vicuna candidate](https://huggingface.co/llava-hf/llava-v1.6-vicuna-7b-hf), [1.5 7B](https://huggingface.co/llava-hf/llava-1.5-7b-hf) and [1.5 13B](https://huggingface.co/llava-hf/llava-1.5-13b-hf) have separate revision directories. Confirm redistribution terms and disk capacity first. Keep these files off the laptop and out of Git.
-
-Only after separate download approval, use a pre-existing approved HF client on the server. Resolve and review the revision before acquiring one snapshot. This example covers the first model. Repeat with the other reviewed IDs only when needed.
-
-```bash
-export VLM_MODEL_ROOT=/raid/bgnminh/model_assets/llava
-export MODEL_ID=llava-hf/llava-v1.6-vicuna-7b-hf
-python -B -c 'from huggingface_hub import HfApi; import os; print(HfApi().model_info(os.environ["MODEL_ID"]).sha)'
-read -rp 'Reviewed 40-hex commit > ' REVIEWED_REVISION
-export REVIEWED_REVISION
-python -B - <<'PY'
-from pathlib import Path
-from huggingface_hub import snapshot_download
-import os, re
-repo, revision = os.environ['MODEL_ID'], os.environ['REVIEWED_REVISION']
-if not re.fullmatch('[a-f0-9]{40}', revision):
-    raise ValueError('Expected an immutable revision')
-out = Path(os.environ['VLM_MODEL_ROOT']) / repo.split('/')[-1] / revision
-out.mkdir(parents=True, exist_ok=False)
-snapshot_download(repo_id=repo, revision=revision, local_dir=out,
-                  allow_patterns=['*.safetensors','*.json','*.model','*.txt','*.jinja','*.md'])
-PY
-python -B -m experiments.exp025v.run assets next7 "$VLM_MODEL_ROOT" "$REVIEWED_REVISION"
-```
-
-Review the file list and identity against the acquisition receipt. The scanner checks the index, geometry, expected file set and hashes. It cannot authenticate the remote origin from an offline directory name.
-
 ## Private request format
 
-Use private absolute paths and fresh names under approved storage. Do not put requests containing private paths, prompts or predictions under source control. A model request has the following common fields. Replace placeholders with approved values. `input_sha` is the byte-level SHA-256 from `sha256sum`. `model_id` is the identity printed by `assets`.
+For grouped runs, use this command once per model with a reviewed local image and exact UTF-8 prompt file. Newlines in the file are preserved. The prompt must contain one `<image>` marker followed by text and must omit the answer.
+
+```bash
+read -rp 'Model key (next7, v15-7 or v15-13) > ' MODEL_KEY
+read -rp 'Approved image path > ' IMAGE
+read -rp 'Reviewed rendered prompt file > ' PROMPT
+"$RUNTIME_PY" -B - "$MODEL_KEY" "$IMAGE" "$PROMPT" <<'PY'
+import os, sys
+from pathlib import Path
+from experiments.exp025v.contracts import MODELS, require, sha, write
+key, image, prompt = sys.argv[1:]
+require(key in MODELS, 'Unknown model')
+image = Path(image).resolve(strict=True)
+text = Path(prompt).read_bytes().decode('utf-8')
+require(text.count('<image>') == 1 and text.split('<image>')[1].strip(), 'Bad prompt')
+write(Path(os.environ['INPUTS'])/key/'image.json',
+      dict(image=str(image), media=sha(image), prompt=text))
+PY
+```
+
+The following request envelope is only for individual diagnostic runs. The batch launcher generates it automatically. Use private absolute paths and fresh names under approved storage. Keep requests containing private paths, prompts or predictions out of source control. `input_sha` is the byte-level SHA-256 from `sha256sum`. `model_id` is the identity printed by `assets`.
 
 ```json
 {
@@ -229,6 +477,15 @@ The [optional preparation command](calibration.py) expects an approved ordered J
 
 ```bash
 # Only after approval of the exact private source, exclusions, method and count
+read -rp 'Model key > ' MODEL_KEY
+read -rp 'Method (sq or gptq) > ' METHOD
+read -rp 'Approved ordered source JSON path > ' SOURCE
+read -rp 'Reviewed source SHA-256 > ' SOURCE_SHA
+read -rp 'Complete exclusion JSON path > ' EXCLUDED
+read -rp 'Approved sample count > ' COUNT
+DEST="$INPUTS/$MODEL_KEY/$METHOD.json"
+REVIEWED_REVISION=$("$EXP025V_EXPORT_PY" -B -c \
+  'import json,sys; print(json.load(open(sys.argv[1]))["revision"])' "$INPUTS/$MODEL_KEY-assets.json")
 "$EXP025V_EXPORT_PY" -B -m experiments.exp025v.calibration "$MODEL_KEY" "$VLM_MODEL_ROOT" "$REVIEWED_REVISION" \
   "$METHOD" "$SOURCE" "$SOURCE_SHA" "$EXCLUDED" "$COUNT" "$DEST" \
   --approved-calibration-preparation
@@ -262,6 +519,20 @@ MMBench is an explicit local adaptation. No external judge or submission API is 
 
 ```bash
 # Only after approval for benchmark preparation on the asset machine
+read -rp 'Curated suite JSON path > ' SOURCE
+read -rp 'Reviewed template file path > ' TEMPLATE
+read -rp 'Same complete exclusion JSON path > ' EXCLUDED
+DEST=$("$EXP025V_EXPORT_PY" -B - "$INPUTS" "$SOURCE" <<'PY'
+import sys
+from pathlib import Path
+from experiments.exp025v.contracts import SUITES, read, require
+data = read(sys.argv[2])
+scope, suite = data['scope'], data['suite']
+require((scope == 'pilot' and suite == 'gqa') or (scope == 'full' and suite in SUITES),
+        'Expected GQA pilot or full suite')
+print(Path(sys.argv[1])/scope/(suite+'.json'))
+PY
+)
 "$EXP025V_EXPORT_PY" -B -m experiments.exp025v.prepare "$SOURCE" "$TEMPLATE" "$EXCLUDED" "$DEST" \
   --approved-benchmark-preparation
 ```

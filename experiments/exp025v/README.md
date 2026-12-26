@@ -1,5 +1,7 @@
 # EXP-025V · Reproduce LLMC+ quantization and isolate vLLM CUTLASS
 
+**Start here** · [Environment creation and checks](MANUAL.md#setup-in-order) · [Download and verify LLaVA snapshots](MANUAL.md#shared-model-assets) · [Prepare private inputs](MANUAL.md#6-private-layout-for-v1-and-v2) · [Three GPU commands](MANUAL.md#three-gpu-commands)
+
 **26 December 2026 · Local implementation through V2-C.** Start with the [manual protocol, private input formats and Hugging Face setup](MANUAL.md). The work builds on LightCompress checkout `28176c1`. CPU tests use synthetic inputs. The candidate environments, weights, quantization exports, kernels, timings and scores remain unverified. No installation, asset acquisition, calibration, GPU execution, scoring or training is authorized here. Keep the running EXP-025 checkout untouched.
 
 | Stage | Implementation | Boundary |
