@@ -1,0 +1,8 @@
+{
+  "root": "/raid/bgnminh/model_assets/llava",
+  "models": {
+    "next7": {"revision": "0000000000000000000000000000000000000000", "model_id": "0000000000000000000000000000000000000000000000000000000000000000"}
+  },
+  "minutes": {"export": 60, "parity": 20},
+  "modes": []
+}

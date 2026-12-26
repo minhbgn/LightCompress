@@ -7,7 +7,7 @@
 | V0-A/B/C | [Inventory](environment.py), [native probe](cutlass_probe.py), [matched synthetic operator comparison](../../../../integration/exp025v/operator_comparison.py) | Validate the signed INT8 launch on the assigned GPU before operator comparison. |
 | V1-A through E | [Assets](assets.py), [LLaVA and FastV](llava_adapter.py), [LLMC export](export.py), [projections](backend.py), [prefill](prefill.py) | Direct vLLM operators in HF. The A100 result can cover only the first three cumulative rows and the extra unpruned SQ control. |
 | V2-A through C | [Private suite preparation](prepare.py), [evaluation and paired analysis](quality.py) | Two LLaVA-1.5 matrices, six arms by five tasks each. Separate simulated and packed passes. Pilot 7B before considering 13B. |
-| Shared | [CLI](run.py), [request validation and worker](workflow.py), [evidence verification](evidence.py), [tests](tests/) | One approved request per attempt. Private files stay in ignored outputs. |
+| Shared | [Three phase commands](MANUAL.md#three-gpu-commands), [launcher](batch.py), [individual CLI](run.py), [worker](workflow.py), [verification](evidence.py), [tests](tests/) | Each phase runs isolated workers sequentially. Review parity, pilots and 13B in the terminal. Inspect or resume a verified prefix. |
 
 EXP-025 results are independent of these LLaVA measurements. V3 awaits discussion of the matched Qwen deployment and returned EXP-025 evidence. No V3 adapter or training is included. From the LightCompress root, `python -B experiments/exp025v/plan.py` prints paper targets and local source hashes offline. The ratios below derive from published times.
 

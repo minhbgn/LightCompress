@@ -111,7 +111,7 @@ def summary(state):
         r = state['device']['result']
         if p['stage'] == 'ladder':
             for j, ratios in enumerate(r['ratios'], 1):
-                lines.append(f"Order {j} · " + ' · '.join(f'{k} {v:.4f}×' for k,v in ratios.items()))
+                lines.append(f"Order {j} · " + ' · '.join(f'{k} {v:.4f}×' for k,v in sorted(ratios.items())))
         if p['stage'] == 'compare':
             for j in (0,1):
                 times = {v['backend']: median(v['ms']) for v in r['rows']

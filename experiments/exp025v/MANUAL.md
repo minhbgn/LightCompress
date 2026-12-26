@@ -1,10 +1,117 @@
 # EXP-025V manual protocol · 26 December 2026
 
-## Scope and order
+## Three GPU commands
 
-Local implementation through V2-C. All actual hardware, installation, model acquisition, data preparation, calibration and scoring remain unapproved. Keep EXP-025 and its checkout stable until released by the operator. Do not synchronize during that job. The A100 target is an adapted reproduction. Every stage is a fresh foreground attempt and stops at its boundary. Read the numeric evidence before deciding on the next attempt. No job scheduler or automatic ladder across approval boundaries is included.
+Use one foreground command per phase from the LightCompress root on the asset machine. The [launcher](batch.py) switches interpreters, starts a fresh worker per measurement, passes verified export locations forward, checks receipts, and aggregates each completed matrix. It stops at the first failure. The three commands are interactive. Never pipe a sequence of answers into them.
 
-Run from the LightCompress root. Use the parent checkout layout for V0-C. Keep the existing GRACE and LLMC environments unchanged.
+These instructions grant no permission for installation, asset acquisition, GPU work, calibration, scoring or 13B. Use each command only after the relevant scope, inputs, budget and allocation have been approved. Leave existing environments and any checkout in use untouched. Keep V3 separate.
+
+### One-time setup
+
+Use the two isolated environments described [below](#environment-design-for-later-review). Set the following in the same Bash session, replacing the example interpreter paths with the actual absolute paths. Use the physical GPU index authorized by the scheduler. Keep enough time for setup, review and shutdown outside the worker ceilings.
+
+```bash
+cd /raid/bgnminh/Distillation/reproduction/LLMC
+export RUNTIME_PY=/raid/bgnminh/envs/exp025v-vllm085/bin/python
+export EXP025V_EXPORT_PY=/raid/bgnminh/envs/exp025v-export/bin/python
+export INPUTS=/raid/bgnminh/exp025v-private
+export BATCH=experiments.exp025v.batch
+umask 077
+test -x "$RUNTIME_PY" && test -x "$EXP025V_EXPORT_PY" &&
+  test -f ../../integration/exp025v/operator_comparison.py &&
+  test -f ../GRACE/experiments/native_ptq/kernels.py &&
+  command -v cuobjdump && command -v cu++filt
+read -rp 'Assigned physical GPU index > ' GPU_INDEX
+# Set these before the respective phase, using the approved allocation
+read -rp 'V1 minutes available > ' V1_MIN
+read -rp 'V2 minutes available > ' V2_MIN
+```
+
+Stop if any prerequisite check fails. V0-C needs the parent-owned operator adapter as well as both pinned submodules. V0 needs no model or data. Before V1 and V2, prepare the corresponding [private layout](#private-layout-for-v1-and-v2) and set `V1_MIN` and `V2_MIN` to approved minutes available for that invocation. Read the generated schedule, input hashes and environment inventories before typing the phase name. An empty response stops the sequence.
+
+**1 · V0 — kernel feasibility and matched operators**
+
+```bash
+"$RUNTIME_PY" -B -m "$BATCH" v0 --gpu "${GPU_INDEX:?}" --approve gpu
+```
+
+Type `v0` after inspection. Two workers have separate 15-minute ceilings. V0-C starts only after a verified V0-B receipt. Check the [V0 review](#manual-inspection) before V1.
+
+**2 · V1 — NeXT 7B, SmoothQuant and Figure 3**
+
+```bash
+"$RUNTIME_PY" -B -m "$BATCH" v1 "$INPUTS/v1.json" --gpu "${GPU_INDEX:?}" \
+  --budget "${V1_MIN:?}" --approve gpu calibration
+```
+
+Type `v1` to run geometry, export and parity. Review the diagnostics, then type `ladder` to time both orders. The A100 command sets q8 to false. The candidate q8 vision extension requires separate SM89 hardware, source review and authorization. There is no automatic substitute.
+
+**3 · V2 — LLaVA-1.5 7B and 13B, Table 10**
+
+```bash
+"$RUNTIME_PY" -B -m "$BATCH" v2 "$INPUTS/v2.json" --gpu "${GPU_INDEX:?}" \
+  --budget "${V2_MIN:?}" --approve gpu calibration scoring 13b
+```
+
+Use this scope only with separate permission for both sizes and scoring. Type `v2` to start. Each model has five setup workers for geometry, SQ export and parity, GPTQ export and parity. For each mode, inspect parity before typing `pilot-packed` or `pilot-simulated`. The pilot uses a separate original-model GQA sample. Inspect the measured pilot before typing `full-packed` or `full-simulated` for the corresponding 30 cells. The launcher requests `13b` after the 7B matrices and before the first 13B worker. Decline if that cost or scope has not been approved. The pilot cannot estimate all task lengths or quantized throughput.
+
+The two-size, two-mode example runs **134 workers** in sequence. Packed-only runs 72. For 7B alone remove the `v15-13` entry and the `13b` approval word. Change `modes` to `["packed"]` for packed-only. A smaller group is a separate scope. Keep both sizes in the original config if planning to pause and resume at the 13B checkpoint. The launcher fingerprints all configured input manifests before the first worker, so only include approved inputs.
+
+### Private layout for V1 and V2
+
+```bash
+# On the asset machine after approval for private input preparation
+mkdir -p "$INPUTS"/{next7,v15-7,v15-13,pilot,full}
+cp -n experiments/exp025v/examples/v1.json "$INPUTS/v1.json"
+cp -n experiments/exp025v/examples/v2.json "$INPUTS/v2.json"
+```
+
+Outside the repositories, place each approved JSON file as shown. Only the config paths are passed to the corresponding commands. Use the [model acquisition instructions](#shared-model-assets), [single-image format](#private-request-format), [calibration helper](#calibration-and-export) and [suite preparation](#table-10-inputs-and-aggregation) below.
+
+```text
+$INPUTS/
+  v1.json                         copy examples/v1.json and edit
+  next7/{image,sq}.json
+  v2.json                         copy examples/v2.json and edit
+  v15-7/{image,sq,gptq}.json
+  v15-13/{image,sq,gptq}.json
+  pilot/gqa.json                  scope pilot, original arm
+  full/{gqa,mmbench_en_dev,mme,pope,textvqa_val}.json
+```
+
+[Example V1](examples/v1.json) and [example V2](examples/v2.json) contain dummy snapshot identities. Replace each revision and model_id with the reviewed commit and the identity printed by `run assets`. The zero placeholders work only for previews. Review every example timeout. They are illustrative per-worker ceilings in minutes. Geometry and ladder are capped at 20 and 30 minutes respectively. A full run can be expensive. The summed ceilings are neither expected cost nor authorization.
+
+The V1/V2 budget starts after initial phase confirmation and includes subsequent review time. The launcher checks that the next worker's ceiling fits before dispatch. Allow extra margin for process startup, checks and shutdown. Each existing worker watchdog remains active. The scheduler allocation is the outer limit. If budget runs short, use the verified prefix and resume instructions below.
+
+### Manual inspection
+
+Save the printed `Group` path after each launch. Verification needs the group directory and the referenced sibling attempt bundles. It runs offline without importing CUDA, loading assets or scoring.
+
+```bash
+read -rp 'Group path printed by launcher > ' GROUP
+"$RUNTIME_PY" -B -m "$BATCH" inspect "$GROUP"
+```
+
+- **V0** — Expect 114 signed launch cases and both comparison orders. Compare the extension hash, conversion edge behavior and numerical checks. Review all tail and decode rows in the receipts. A faster projection group alone cannot establish prefill speed.
+- **V1** — Check the grid, realized retention, two decode updates, 64 SQ folds, 224 covered decoder projections, top-1 changes and logit errors. Examine the two order-specific incremental LLM and total-prefill ratios, peak memory, KV and all samples. The optional vision row remains absent on A100.
+- **V2** — Check the 576 to 192 visual-token transition, 224 or 280 projections, SQ and GPTQ diagnostics, template and split identities, count, seconds per item, peak memory and cutoffs. Check 30 unique cells per completed matrix in `complete.json`. Review native scores, deltas and normalized ratios separately by model and mode. A receipt verifies completion and consistency. It cannot decide whether a parity difference or scoring adaptation is scientifically acceptable.
+- **Any phase** — Stop on unexplained discrepancies. `Verified complete` exits 0. `Verified partial` exits 2. A failed integrity check raises an error. The group records verified successes in order. Inspect the last attempt printed in the console and its private log separately on failure.
+
+### Interruption and resume
+
+Ctrl+C or a declined prompt stops progression. After reviewing the cause and obtaining approval to continue, repeat the **same phase command** with `--resume "$GROUP"` appended, using the newly available allocation for `--budget`. Type the printed resume confirmation. Keep the same paths, config, source, model snapshots, manifests, environments, GPU and private export shards. Previously indexed successes are reverified and skipped. The next unindexed worker is a fresh attempt. A crash between worker completion and indexing can leave an unindexed bundle. Inspect that bundle before authorizing any repeat. No automatic retries, edits of old evidence or automatic continuation into another phase.
+
+For example, to resume the two-size V2 group after reviewing a pilot, use its inspected path and the current allocation.
+
+```bash
+read -rp 'Renewed V2 minutes available > ' V2_MIN
+"$RUNTIME_PY" -B -m "$BATCH" v2 "$INPUTS/v2.json" --gpu "${GPU_INDEX:?}" \
+  --budget "${V2_MIN:?}" --resume "${GROUP:?}" --approve gpu calibration scoring 13b
+```
+
+If a worker timed out, increasing the invocation budget leaves its individual ceiling unchanged. Reassess the per-worker limits and protocol before retrying. A changed config requires a new group.
+
+## Stage reference
 
 | Stage | Request | Evidence to review |
 |---|---|---|
@@ -16,13 +123,16 @@ Run from the LightCompress root. Use the parent checkout layout for V0-C. Keep t
 | V1-D | parity then ladder | Simulated versus packed diagnostics, both orders, seven samples per arm |
 | V1-E | ladder with q8 | Optional candidate, separate SM89 host only |
 | V2-A | geometry, export and parity on v15-7 | Independent SQ and GPTQ deltas, cache and logit diagnostics |
-| V2-B | quality on v15-7 | One cell per approval, measured pilot before matrix |
+| V2-B | quality on v15-7 | Separate pilot and full matrix decisions per mode |
 | V2-C | repeat V2-A/B on v15-13 | New revision, export, time and memory review, separate 13B approval |
 
 ### Safe local commands
 
 ```bash
 module=experiments.exp025v.run
+python -B -m experiments.exp025v.batch v0 --preview
+python -B -m experiments.exp025v.batch v1 experiments/exp025v/examples/v1.json --preview
+python -B -m experiments.exp025v.batch v2 experiments/exp025v/examples/v2.json --preview
 python -B experiments/exp025v/plan.py
 python -B -m "$module" inventory export
 python -B -m "$module" inventory vllm085
@@ -33,7 +143,7 @@ python -B -m "$module" matrix v15-13
 python -B -m unittest discover -s experiments/exp025v/tests -t .
 ```
 
-The previews read the request and hash code. They do not open its referenced data or require GPU libraries. Inventory reports missing packages without trying to install anything. Torch tests skip on a Python interpreter without Torch. The local CPU run used a separate existing CPU Torch environment. Tests use fabricated data only. They exercise the pinned FastV hook and integer quantizer with unrelated imports stubbed.
+Batch previews expand the schedule from the config alone. Individual request previews also hash code. They do not open its referenced data or require GPU libraries. Inventory reports missing packages without trying to install anything. Torch tests skip on a Python interpreter without Torch. The local CPU run used a separate existing CPU Torch environment. Tests use fabricated data only. They exercise the pinned FastV hook and integer quantizer with unrelated imports stubbed.
 
 ### Environment design for later review
 
@@ -41,9 +151,9 @@ Use two new Linux x86-64 Python 3.11 environments under an approved external sto
 
 The runtime uses the vLLM 0.8.5 CUDA 12.4 extension directly with the HF graph. Include dependencies for the pinned token reduction registry, LLMC quantization modules for simulated parity, loguru, Pillow, numpy, safetensors, psutil and accelerate. Verify `pip check`, cuobjdump and cu++filt availability, the CUDA driver, profiler permissions, and the wheel SHA-256. Keep a private package lock. The direct operator path allocates no vLLM engine pool. A vLLM server or native engine run would be a different comparison.
 
-### Future manual execution only after separate approvals
+### Resource checks and individual diagnostics
 
-Use six assigned CPU cores, one idle assigned A100 40 GB, and more than 52 GiB available host and cgroup memory. Enforce the approved scheduler allocation. The parent checks device ownership, host RSS, device usage and elapsed time. Stop with Ctrl+C. The worker caps allocations at the lower of 36 GiB and 90% of capacity. Stop and review any resource pressure, changed identities, missing native launch proof, numerical mismatch, invalid media geometry, failed cache checks or nonfinite output. Preserve failures. No retries or automatic continuation.
+Use six assigned CPU cores, one idle assigned A100 40 GB, and more than 52 GiB available host and cgroup memory. Enforce the approved scheduler allocation. The parent checks device ownership, host RSS, device usage and elapsed time. Stop with Ctrl+C. The worker caps allocations at the lower of 36 GiB and 90% of capacity. Stop and review any resource pressure, changed identities, missing native launch proof, numerical mismatch, invalid media geometry, failed cache checks or nonfinite output. Preserve failures. The following low-level commands are for a separately approved diagnostic. Skip them when using the three phase commands.
 
 ```bash
 module=experiments.exp025v.run
@@ -69,7 +179,8 @@ Only after separate download approval, use a pre-existing approved HF client on 
 export VLM_MODEL_ROOT=/raid/bgnminh/model_assets/llava
 export MODEL_ID=llava-hf/llava-v1.6-vicuna-7b-hf
 python -B -c 'from huggingface_hub import HfApi; import os; print(HfApi().model_info(os.environ["MODEL_ID"]).sha)'
-# Set REVIEWED_REVISION to the reviewed 40-hex commit before continuing
+read -rp 'Reviewed 40-hex commit > ' REVIEWED_REVISION
+export REVIEWED_REVISION
 python -B - <<'PY'
 from pathlib import Path
 from huggingface_hub import snapshot_download
@@ -118,7 +229,7 @@ The [optional preparation command](calibration.py) expects an approved ordered J
 
 ```bash
 # Only after approval of the exact private source, exclusions, method and count
-python -B -m experiments.exp025v.calibration "$MODEL_KEY" "$VLM_MODEL_ROOT" "$REVIEWED_REVISION" \
+"$EXP025V_EXPORT_PY" -B -m experiments.exp025v.calibration "$MODEL_KEY" "$VLM_MODEL_ROOT" "$REVIEWED_REVISION" \
   "$METHOD" "$SOURCE" "$SOURCE_SHA" "$EXCLUDED" "$COUNT" "$DEST" \
   --approved-calibration-preparation
 ```
@@ -151,18 +262,18 @@ MMBench is an explicit local adaptation. No external judge or submission API is 
 
 ```bash
 # Only after approval for benchmark preparation on the asset machine
-python -B -m experiments.exp025v.prepare "$SOURCE" "$TEMPLATE" "$EXCLUDED" "$DEST" \
+"$EXP025V_EXPORT_PY" -B -m experiments.exp025v.prepare "$SOURCE" "$TEMPLATE" "$EXCLUDED" "$DEST" \
   --approved-benchmark-preparation
 ```
 
-The helper records `source`, `template`, `count`, `excluded`, `excluded_digest` and prepared rows with rendered prompts and media hashes. It creates rotations from unrotated choices. For each cell copy its model, arm and suite from the matrix preview into the common request. Omit the derived `keep` field. Select `mode` of `packed` or `simulated`. A single attempt never schedules another cell. Use the same exact suite file across arms. Preserve cutoffs and private predictions. Compare each deployment mode separately.
+The helper records `source`, `template`, `count`, `excluded`, `excluded_digest` and prepared rows with rendered prompts and media hashes. It creates rotations from unrotated choices. V2 constructs each request and summarizes each full matrix automatically. The individual diagnostic runner also supports standalone requests using the matrix fields except `keep` and a `mode` of `packed` or `simulated`. Use the same exact suite file across arms. Preserve cutoffs and private predictions. Compare each deployment mode separately.
 
 ```bash
 python -B -m experiments.exp025v.run summarize "${BUNDLES[@]}"
 ```
 
-Supply exactly 30 verified full bundles in the Bash array for one model and mode. The summary checks matched identities, computes native-score differences against baseline or FastV, and averages five per-suite ratios to original. It never pools raw MME points with percentages.
+For standalone diagnostics only, supply exactly 30 verified full bundles in the Bash array for one model and mode. The summary checks matched identities, computes native-score differences against baseline or FastV, and averages five per-suite ratios to original. It never pools raw MME points with percentages.
 
 ## Handoff
 
-Private outputs live under `experiments/exp025v/outputs/<attempt>/`. Curated candidate bundles live under `reports/exp025v/<attempt>/`. Preserve each failed attempt and its private progress log. A hard kill may leave only partial private records. Review the manifest, receipt and summary for confidentiality, completeness and scope before any authorized transfer. Verification checks file hashes, numeric invariants and derived summaries. It cannot independently rerun missing weights, private predictions, scorer inputs, calibration or CUDA instruction inspection. No transfer, scoring decision or scientific gate follows automatically.
+Private outputs live under `experiments/exp025v/outputs/<attempt>/`. For grouped runs retain the entire `reports/exp025v/group_<phase>_<timestamp>/` and every sibling attempt referenced by its step files. Curated candidate bundles live under `reports/exp025v/<attempt>/`. Preserve each failed attempt and its private progress log. A hard kill may leave only partial private records. Review the manifest, receipt and summary for confidentiality, completeness and scope before any authorized transfer. Verification checks file hashes, numeric invariants and derived summaries. It cannot independently rerun missing weights, private predictions, scorer inputs, calibration or CUDA instruction inspection. No transfer, scoring decision or scientific gate follows automatically.

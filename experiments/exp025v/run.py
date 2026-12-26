@@ -86,6 +86,9 @@ def run(args):
     private = HERE/'outputs'/name
     private.mkdir(parents=True)
     write(private/'request.json', req)
+    if getattr(args, 'batch_record', None):
+        write(args.batch_record, dict(attempt=name))
+    print(f'Private attempt {private}', flush=True)
     state = dict(plan=proposed, reviewed_digest=args.digest, environment=env, driver=driver, gpu_id=digest(uuid),
                  checkout=checkout(ROOT), status='failed', sampled_device_mib=0, host_peak=0)
     if req['stage'] == 'compare':
@@ -115,6 +118,8 @@ def run(args):
                 state['status'] = 'resource_stop'
                 break
             proc.join(1)
+        if monotonic()-start > 60*req['minutes'] and state['status'] == 'failed':
+            state['status'] = 'timeout'
         if proc.exitcode == 0 and state['status'] == 'failed':
             state.update(read(private/'result.json'))
             state['status'] = 'completed'
@@ -160,6 +165,7 @@ def main():
     job.add_argument('--gpu', type=int, required=True)
     job.add_argument('--digest', required=True)
     job.add_argument('--approve', nargs='+', required=True)
+    job.add_argument('--batch-record', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.action == 'execute':
         return run(args)
