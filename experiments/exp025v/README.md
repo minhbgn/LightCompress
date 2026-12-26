@@ -1,6 +1,15 @@
 # EXP-025V · Reproduce LLMC+ quantization and isolate vLLM CUTLASS
 
-**Design only · 25 December 2026.** Required follow-up to the GRACE Triton test, including when that test stops early. No environment installation, asset access, GPU launch, scoring or training approved by this design. From the LightCompress root, `python -B experiments/exp025v/plan.py` prints paper targets and local source hashes offline. The printed ratios are arithmetic on published times. They are never evidence of a local run.
+**26 December 2026 · Local implementation through V2-C.** Start with the [manual protocol, private input formats and Hugging Face setup](MANUAL.md). The work builds on LightCompress checkout `28176c1`. CPU tests use synthetic inputs. The candidate environments, weights, quantization exports, kernels, timings and scores remain unverified. No installation, asset acquisition, calibration, GPU execution, scoring or training is authorized here. Keep the running EXP-025 checkout untouched.
+
+| Stage | Implementation | Boundary |
+|---|---|---|
+| V0-A/B/C | [Inventory](environment.py), [native probe](cutlass_probe.py), [matched synthetic operator comparison](../../../../integration/exp025v/operator_comparison.py) | Validate the signed INT8 launch on the assigned GPU before operator comparison. |
+| V1-A through E | [Assets](assets.py), [LLaVA and FastV](llava_adapter.py), [LLMC export](export.py), [projections](backend.py), [prefill](prefill.py) | Direct vLLM operators in HF. The A100 result can cover only the first three cumulative rows and the extra unpruned SQ control. |
+| V2-A through C | [Private suite preparation](prepare.py), [evaluation and paired analysis](quality.py) | Two LLaVA-1.5 matrices, six arms by five tasks each. Separate simulated and packed passes. Pilot 7B before considering 13B. |
+| Shared | [CLI](run.py), [request validation and worker](workflow.py), [evidence verification](evidence.py), [tests](tests/) | One approved request per attempt. Private files stay in ignored outputs. |
+
+EXP-025 results are independent of these LLaVA measurements. V3 awaits discussion of the matched Qwen deployment and returned EXP-025 evidence. No V3 adapter or training is included. From the LightCompress root, `python -B experiments/exp025v/plan.py` prints paper targets and local source hashes offline. The ratios below derive from published times.
 
 ## Three questions require separate controls
 
@@ -29,7 +38,9 @@ Target LLaVA-1.5-7B first and 13B after a feasibility review. For each model com
 
 Use the [paper's Table 10](https://arxiv.org/pdf/2508.09981v2#page=7) as the reference for each cell. The reported 7B normalized averages are 100.0, 93.4, 99.5, 92.5, 99.9 and 92.9 in the order above. The 13B values are 100.0, 93.0, 99.4, 92.6, 100.0 and 92.8. Preserve native scores including MME points. Test the mean of per-task ratios to the corresponding original using unrounded values and report residuals, since the exact aggregation needs confirmation. The 99.9 relative score cannot serve as a 0.1 percentage point Qwen accuracy deficit. Estimate PTQ loss by comparing each full arm to its own original, and incremental loss under pruning against FastV alone. Confirm packed parity on matched inputs before using any quality result to recommend deployment.
 
-## Implementation inventory and gates
+## Original design and review criteria · 25 December 2026
+
+The manual above records the selected adaptations and remaining checks. The original criteria below describe targets, including checks still requiring hardware or author information.
 
 - Local LightCompress base `b765ab119b8001699ab9cb78c6914ea139488833`. [Llava](../../llmc/models/llava.py) has v1.6 variable-length handling. [LlavaHf](../../llmc/models/llava_hf.py) uses the ordinary LLaVA class. Test the selected checkpoint, tokenizer, image-grid expansion, projector and visual index explicitly. Do not assume a Qwen3-VL adapter exists. Keep the nested harness uninitialized.
 - [SmoothQuant configuration](../../configs/quantization/backend/vllm/smoothquant_w8a8.yml) uses per-channel symmetric weights and per-token symmetric activations. Its Pileval 512 example and the [GPTQ example](../../configs/quantization/backend/vllm/gptq_w4a16.yml) with WikiText2 128 and group size 128 are starting hypotheses. Neither establishes the paper's calibration data. [Smoothing](../../llmc/compression/quantization/smoothquant.py) defaults to alpha 0.5. Validate same-group consumers, unquantized equivalence, saturation and exact fitted statistics. Keep evaluation media disjoint from calibration.

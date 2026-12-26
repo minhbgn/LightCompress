@@ -1,0 +1,7 @@
+# Candidate Linux CPython 3.11 constraints, not a resolved lock.
+torch==2.6.0+cu124
+torchvision==0.21.0+cu124
+transformers==4.51.3
+triton==3.2.0
+qwen-vl-utils==0.0.11
+pyarrow==19.0.1

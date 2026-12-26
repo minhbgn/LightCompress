@@ -1,0 +1,9 @@
+# Separate Linux CPython 3.11 runtime. FastV requires the pinned LLMC source.
+torch==2.6.0+cu124
+torchvision==0.21.0+cu124
+torchaudio==2.6.0+cu124
+transformers==4.51.3
+triton==3.2.0
+vllm==0.8.5
+compressed-tensors==0.9.3
+xformers==0.0.29.post2
