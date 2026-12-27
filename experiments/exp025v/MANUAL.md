@@ -1,4 +1,4 @@
-# EXP-025V manual protocol · 26 December 2026
+# EXP-025V manual protocol · 27 December 2026
 
 ## Setup in order
 
@@ -361,6 +361,14 @@ read -rp 'Group path printed by launcher > ' GROUP
 - **V1** — Check the grid, realized retention, two decode updates, 64 SQ folds, 224 covered decoder projections, top-1 changes and logit errors. Examine the two order-specific incremental LLM and total-prefill ratios, peak memory, KV and all samples. The optional vision row remains absent on A100.
 - **V2** — Check the 576 to 192 visual-token transition, 224 or 280 projections, SQ and GPTQ diagnostics, template and split identities, count, seconds per item, peak memory and cutoffs. Check 30 unique cells per completed matrix in `complete.json`. Review native scores, deltas and normalized ratios separately by model and mode. A receipt verifies completion and consistency. It cannot decide whether a parity difference or scoring adaptation is scientifically acceptable.
 - **Any phase** — Stop on unexplained discrepancies. `Verified complete` exits 0. `Verified partial` exits 2. A failed integrity check raises an error. The group records verified successes in order. Inspect the last attempt printed in the console and its private log separately on failure.
+
+### V0-B bias check on 27 December
+
+The operator reported that group `group_v0_20261227T130136_153951Z` passed preflight. Attempt `20261227T130152_317175Z_probe` stopped at `Bias epilogue drift` after 192.71 s (exit 1, sampled device peak 572 MiB, host peak 2,749,272,064 bytes). Its preview digest `57ce490a4c7a79e5c5f49853b21a57e695ccc815835beb893af4ad07a2478ad5` matches local LLMC `dd866b6`. Server HEAD and binary hash were not independently verified. GPU 0 passed the A100 40 GB and SM80 checks. The seed-42 synthetic probe reached the first FP16 bias comparison at M/K/N 512/2048/1024 after passing conversion and unbiased GEMM. The operator found signed symbols and zero completed rows. Launch tracing and V0-C were never reached.
+
+The [vLLM 0.8.5 SM80 epilogue](https://github.com/vllm-project/vllm/blob/v0.8.5/csrc/cutlass_extensions/epilogue/scaled_mm_epilogues_c2x.hpp#L140-L160) applies the weight scale in FP32, then combines the activation scale and bias with multiply-add. [Torch 2.6 CUDA addcmul](https://github.com/pytorch/pytorch/blob/v2.6.0/aten/src/ATen/native/cuda/PointwiseOpsKernel.cu#L48-L55) can round the inner product first. The revised [reference](cutlass_probe.py) uses FP64 for the final product and sum, then rounds through FP32 to FP16 or BF16. The native call and exact equality requirement are unchanged.
+
+After approved synchronization, repeat steps 1 and 4. Use a **fresh V0 group** after GPU approval because the source digest changed. Preserve the failed group. Check the new probe's private log for `Bias check`. Zero `mismatches` with positive `old_addcmul_mismatches` supports the rounding explanation on that build. If both counts are zero, the original difference remains unexplained. Any new mismatch or nonfinite result stops the probe. Retain the line and final exception for review. Only a verified full group covers both V0 workers.
 
 ### Interruption and resume
 

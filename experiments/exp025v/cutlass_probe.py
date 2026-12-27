@@ -6,7 +6,7 @@ import torch
 from .contracts import probe_shapes, require, sha, write
 
 
-def oracle(a, w, r, s, bias, dtype):
+def _channel_scaled(a, w, r, s, bias, dtype):
     m, k = a.shape
     n = len(w)
     require(w.shape == (n, k) and w.dtype == a.dtype == torch.int8
@@ -15,8 +15,35 @@ def oracle(a, w, r, s, bias, dtype):
             and (bias is None or (bias.shape == (n,) and bias.dtype == dtype)),
             'Bad orientation, dtype, bias or accumulation width')
     acc = torch.float64 if a.is_cuda else torch.int64
-    y = (a.to(acc) @ w.T.to(acc)).float() * s.T
-    return (y*r if bias is None else torch.addcmul(bias.float(), y, r)).to(dtype)
+    return (a.to(acc) @ w.T.to(acc)).float() * s.T
+
+
+def _epilogue(y, r, bias, dtype):
+    if bias is None:
+        return (y*r).to(dtype)
+    # vLLM 0.8.5 SM80 ScaledEpilogueBias uses FP32 multiply_add after the
+    # FP32 channel scale. Torch 2.6 CUDA addcmul can round y*r before bias.
+    # Keep the FP32 operands' product in FP64, then round the sum to FP32
+    # before converting to the output type. This is outside timed regions.
+    return (y.double()*r + bias).float().to(dtype)
+
+
+def oracle(a, w, r, s, bias, dtype):
+    return _epilogue(_channel_scaled(a, w, r, s, bias, dtype), r, bias, dtype)
+
+
+def _check_bias(actual, a, w, r, s, bias, dtype, report=False):
+    y = _channel_scaled(a, w, r, s, bias, dtype)
+    expected = _epilogue(y, r, bias, dtype)
+    exact = torch.equal(actual, expected) and torch.isfinite(expected).all().item()
+    if report or not exact:
+        # Compare the previous oracle on the same inputs for diagnosis only.
+        old = torch.addcmul(bias.float(), y, r).to(dtype)
+        print(f'Bias check {dtype} MKN={len(a), a.shape[1], len(w)} '
+              f'mismatches={torch.count_nonzero(actual != expected).item()} '
+              f'old_addcmul_mismatches={torch.count_nonzero(actual != old).item()} '
+              f'max_abs={(actual.float()-expected.float()).abs().max().item()}', flush=True)
+    require(exact, 'Bias epilogue drift')
 
 
 def scaled(a, w, r, s, dtype, bias=None):
@@ -125,7 +152,7 @@ def probe(private, emit):
             require(torch.equal(fn(), expected) and torch.isfinite(expected).all(), 'GEMM mismatch')
             bias = torch.randn(n, dtype=dtype, device='cuda')
             actual = scaled(a, w, r, s, dtype, bias)
-            require(torch.equal(actual, oracle(a, w, r, s, bias, dtype)), 'Bias epilogue drift')
+            _check_bias(actual, a, w, r, s, bias, dtype, report=not rows)
             trace_file = private/f'launch-{len(rows):03}.json'
             rows.append(dict(shape=[m, k, n], dtype=str(dtype), edge=edge_result,
                              kernel=trace(fn, list(signed), trace_file), trace=sha(trace_file), exact=True,
