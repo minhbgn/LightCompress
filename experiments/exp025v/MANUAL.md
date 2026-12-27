@@ -370,6 +370,26 @@ The [vLLM 0.8.5 SM80 epilogue](https://github.com/vllm-project/vllm/blob/v0.8.5/
 
 After approved synchronization, repeat steps 1 and 4. Use a **fresh V0 group** after GPU approval because the source digest changed. Preserve the failed group. Check the new probe's private log for `Bias check`. Zero `mismatches` with positive `old_addcmul_mismatches` supports the rounding explanation on that build. If both counts are zero, the original difference remains unexplained. Any new mismatch or nonfinite result stops the probe. Retain the line and final exception for review. Only a verified full group covers both V0 workers.
 
+### V0-B launch name check on 27 December
+
+The [second receipt](../../reports/exp025v/20261227T140359_092779Z_probe/receipt.json) and its manifest verified locally. The [group](../../reports/exp025v/group_v0_20261227T140334_353381Z/group.json) has 0/2 verified workers. Probe source and plan digests matched local LLMC `42461a3` before this change. The receipt records server checkout `535d100` as dirty, Python 3.11.18, Torch 2.6.0+cu124, vLLM 0.8.5, driver 535.247.01, elapsed 188.90 s, sampled device peak 586 MiB, host peak 2,744,590,336 bytes and exit 1.
+
+The operator's private log confirms exact FP16 bias output on the first 512/2048/1024 case with 14 old-reference differences. The first unbiased launch could not be matched using the old name comparison. The operator found **one exact match among 32 signed symbols** using [PyTorch's profiler demangler](https://github.com/pytorch/pytorch/blob/v2.6.0/torch/autograd/profiler_util.py#L673-L679). The updated matcher checks that complete spelling and the original symbol before trying the existing CUDA tool fallback. It rejects ambiguity and keeps hashing the original symbol.
+
+After approved synchronization, run this read-only replay from LLMC root with the step 1 environment. It reads the saved trace and disassembly index without CUDA or a fresh probe.
+
+```bash
+CUDA_VISIBLE_DEVICES='' "$RUNTIME_PY" -B - <<'PY'
+from pathlib import Path
+from experiments.exp025v.contracts import read
+from experiments.exp025v.cutlass_probe import bind_launch
+p = Path('experiments/exp025v/outputs/20261227T140359_092779Z_probe')
+print(bind_launch(read(p/'launch-000.json'), list(read(p/'signed.json'))))
+PY
+```
+
+Expect a single 64-character symbol hash. Stop on failure. Replay checks name binding only. It cannot complete the failed group or independently prove the binary identity. Preserve both attempts. After steps 1 and 4 and separate GPU approval, use a fresh V0 group because the source changed. Review all 114 launch cases and both comparison orders.
+
 ### Interruption and resume
 
 Ctrl+C or a declined prompt stops progression. After reviewing the cause and obtaining approval to continue, repeat the **same phase command** with `--resume "$GROUP"` appended, using the newly available allocation for `--budget`. Type the printed resume confirmation. Keep the same paths, config, source, model snapshots, manifests, environments, GPU and private export shards. Previously indexed successes are reverified and skipped. The next unindexed worker is a fresh attempt. A crash between worker completion and indexing can leave an unindexed bundle. Inspect that bundle before authorizing any repeat. No automatic retries, edits of old evidence or automatic continuation into another phase.

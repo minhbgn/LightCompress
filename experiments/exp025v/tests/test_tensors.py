@@ -1,3 +1,4 @@
+import hashlib
 import sys
 from types import ModuleType, SimpleNamespace
 from unittest import TestCase, mock, skipUnless
@@ -22,6 +23,36 @@ class Tensors(TestCase):
                 symbols('fixture')
             proc.stdout.extend(['Function : cutlass_signed', 'IMMA.16832.S8.S8 R4, R8, R6, R4 ;'])
             self.assertEqual(list(symbols('fixture')), ['cutlass_signed'])
+
+    def test_launch_matches_torch_profiler_spelling(self):
+        from ..cutlass_probe import bind_launch
+        from torch.autograd.profiler_util import StringTable
+        signed = [f'_ZN7cutlass7Kernel2ILi{size}EEEvPi' for size in range(97, 129)]
+        target = signed[-1]
+        name = StringTable()[target]
+        self.assertEqual(name, 'void cutlass::Kernel2<128>(int*)')
+        expected = hashlib.sha256(target.encode()).hexdigest()
+        with mock.patch('subprocess.run', side_effect=AssertionError('Unexpected fallback')):
+            for spelling in (name, target):
+                self.assertEqual(bind_launch([dict(name=spelling, duration_us=1.)], signed), expected)
+
+    def test_launch_rejects_ambiguous_and_incomplete_matches(self):
+        from ..cutlass_probe import bind_launch
+        signed = ['cutlass_a', 'cutlass_b']
+        name = 'void cutlass::Kernel2<128>(int*)'
+        event = dict(name=name, duration_us=1.)
+        with mock.patch('torch._C._demangle', return_value=name), mock.patch('subprocess.run') as run:
+            with self.assertRaisesRegex(ValueError, '2 matches'):
+                bind_launch([event], signed)
+            run.assert_not_called()
+        with mock.patch('subprocess.run') as run:
+            run.return_value.stdout = name + '\nvoid cutlass::Kernel2<64>(int*)\n'
+            self.assertEqual(bind_launch([event], signed), hashlib.sha256(b'cutlass_a').hexdigest())
+            with self.assertRaisesRegex(ValueError, '0 matches'):
+                bind_launch([dict(event, name=name[:-3])], signed)
+            for events in ([], [event, event], [dict(event, duration_us=0)]):
+                with self.assertRaisesRegex(ValueError, 'Unexpected scaled GEMM launches'):
+                    bind_launch(events, signed)
 
     def test_simulated_projection_replacement(self):
         from ..backend import Projection

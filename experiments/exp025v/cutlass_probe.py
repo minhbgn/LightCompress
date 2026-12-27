@@ -104,20 +104,28 @@ def trace(fn, signed, private):
     with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
         fn()
         torch.cuda.synchronize()
-    events = [e for e in prof.events() if e.device_type == torch.autograd.DeviceType.CUDA]
-    write(private, [dict(name=e.name, duration_us=e.device_time_total) for e in events])
-    require(len(events) == 1 and events[0].device_time_total > 0, 'Unexpected scaled GEMM launches')
-    name = events[0].name
+    events = [dict(name=e.name, duration_us=e.device_time_total) for e in prof.events()
+              if e.device_type == torch.autograd.DeviceType.CUDA]
+    write(private, events)
+    return bind_launch(events, signed)
+
+
+def bind_launch(events, signed):
+    """Bind a live or saved launch to one original signed SM80 symbol."""
+    require(len(events) == 1 and events[0]['duration_us'] > 0, 'Unexpected scaled GEMM launches')
+    name = events[0]['name']
     require('cutlass' in name.lower(), 'No CUTLASS launch')
-    # CUPTI may return a demangled name. Only accept an unambiguous correspondence.
-    matches = [s for s in signed if s == name]
+    # Match the full spelling produced by torch.autograd.profiler_util.StringTable.
+    # cu++filt can render the same nested CUTLASS templates differently.
+    matches = [s for s in signed if s == name or torch._C._demangle(s) == name]
     if not matches:
         names = subprocess.run(['cu++filt'], input='\n'.join(signed)+'\n',
                                text=True, capture_output=True, check=True).stdout.splitlines()
         compact = lambda s: ''.join(s.split()).removeprefix('void')
         matches = [s for s, demangled in zip(signed, names, strict=True)
                    if compact(name) == compact(demangled)]
-    require(len(matches) == 1, 'Cannot bind launched kernel to signed IMMA')
+    require(len(matches) == 1, f'Cannot bind launched kernel to signed IMMA '
+            f'({len(matches)} matches among {len(signed)} symbols)')
     return hashlib.sha256(matches[0].encode()).hexdigest()
 
 
