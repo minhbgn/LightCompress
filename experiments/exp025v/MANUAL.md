@@ -350,7 +350,7 @@ The two-size, two-mode example runs **134 workers** in sequence. Packed-only run
 
 ### Manual inspection
 
-Save the printed `Group` path after each launch. Verification needs the group directory and the referenced sibling attempt bundles. It runs offline without importing CUDA, loading assets or scoring.
+Save the printed `Group` path under `experiments/exp025v/outputs/` for inspection and resume on the asset machine. Each worker writes a private `receipt.json`. Failed, paused and interrupted phases leave no new report to synchronize. A completed phase prints `Verified report` with one self-contained directory under `reports/exp025v/`. Use that path for review and transfer. The same inspection command reads either path offline and still supports older groups with sibling attempts.
 
 ```bash
 read -rp 'Group path printed by launcher > ' GROUP
@@ -360,7 +360,7 @@ read -rp 'Group path printed by launcher > ' GROUP
 - **V0** — Expect 114 signed launch cases and both comparison orders. Compare the extension hash, conversion edge behavior and numerical checks. Review all tail and decode rows in the receipts. A faster projection group alone cannot establish prefill speed.
 - **V1** — Check the grid, realized retention, two decode updates, 64 SQ folds, 224 covered decoder projections, top-1 changes and logit errors. Examine the two order-specific incremental LLM and total-prefill ratios, peak memory, KV and all samples. The optional vision row remains absent on A100.
 - **V2** — Check the 576 to 192 visual-token transition, 224 or 280 projections, SQ and GPTQ diagnostics, template and split identities, count, seconds per item, peak memory and cutoffs. Check 30 unique cells per completed matrix in `complete.json`. Review native scores, deltas and normalized ratios separately by model and mode. A receipt verifies completion and consistency. It cannot decide whether a parity difference or scoring adaptation is scientifically acceptable.
-- **Any phase** — Stop on unexplained discrepancies. `Verified complete` exits 0. `Verified partial` exits 2. A failed integrity check raises an error. The group records verified successes in order. Inspect the last attempt printed in the console and its private log separately on failure.
+- **Any phase** — Stop on unexplained discrepancies. `Verified complete` exits 0. `Verified partial` exits 2. A failed integrity check raises an error. The group records verified successes in order. Inspect the last private attempt on failure. Keep logs on the server and share only the redacted exception and relevant counters for debugging.
 
 ### V0-B bias check on 27 December
 
@@ -392,7 +392,7 @@ Expect a single 64-character symbol hash. Stop on failure. Replay checks name bi
 
 ### Interruption and resume
 
-Ctrl+C or a declined prompt stops progression. After reviewing the cause and obtaining approval to continue, repeat the **same phase command** with `--resume "$GROUP"` appended, using the newly available allocation for `--budget`. Type the printed resume confirmation. Keep the same paths, config, source, model snapshots, manifests, environments, GPU and private export shards. Previously indexed successes are reverified and skipped. The next unindexed worker is a fresh attempt. A crash between worker completion and indexing can leave an unindexed bundle. Inspect that bundle before authorizing any repeat. No automatic retries, edits of old evidence or automatic continuation into another phase.
+Use the private `Group` path for `--resume`. Ctrl+C or a declined prompt stops progression. After reviewing the cause and obtaining approval to continue, repeat the **same phase command** with `--resume "$GROUP"` appended, using the newly available allocation for `--budget`. Type the printed resume confirmation. Keep the same paths, config, source, model snapshots, manifests, environments, GPU and private export shards. Previously indexed successes are reverified and skipped. The next unindexed worker is a fresh attempt. A crash between worker completion and indexing can leave an unindexed receipt. Inspect that receipt before authorizing any repeat. No automatic retries, edits of old evidence or automatic continuation into another phase.
 
 For example, to resume the two-size V2 group after reviewing a pilot, use its inspected path and the current allocation.
 
@@ -449,7 +449,7 @@ python -B -m "$module" preview "$request"
 # Only for an approved V0-B attempt, using its reviewed preview digest
 python -B -m "$module" execute "$request" --gpu "${GPU_INDEX:?}" \
   --digest "${REVIEWED_DIGEST:?}" --approve gpu
-python -B -m "$module" verify "${RETURNED_BUNDLE:?}"
+python -B -m "$module" verify "${PRIVATE_RECEIPT:?printed receipt.json path}"
 ```
 
 Replace the request for subsequent approved stages. Supply exactly the approval words displayed by its preview. These switches document manual authorization. They do not confer permission. Stop if preview and the reviewed digest differ. V0-B and V0-C have separate 15-minute ceilings. Geometry has 20 minutes and ladder 30 minutes. Export, parity and quality need their own budget after review. Measure the pilot cost and estimate remaining cost before expanding. Do not infer that 13B fits from weight size alone.
@@ -573,8 +573,17 @@ The helper records `source`, `template`, `count`, `excluded`, `excluded_digest` 
 python -B -m experiments.exp025v.run summarize "${BUNDLES[@]}"
 ```
 
-For standalone diagnostics only, supply exactly 30 verified full bundles in the Bash array for one model and mode. The summary checks matched identities, computes native-score differences against baseline or FastV, and averages five per-suite ratios to original. It never pools raw MME points with percentages.
+For standalone diagnostics only, supply exactly 30 verified full private receipt paths or legacy bundles in the Bash array for one model and mode. The summary checks matched identities, computes native-score differences against baseline or FastV, and averages five per-suite ratios to original. It never pools raw MME points with percentages.
 
 ## Handoff
 
-Private outputs live under `experiments/exp025v/outputs/<attempt>/`. For grouped runs retain the entire `reports/exp025v/group_<phase>_<timestamp>/` and every sibling attempt referenced by its step files. Curated candidate bundles live under `reports/exp025v/<attempt>/`. Preserve each failed attempt and its private progress log. A hard kill may leave only partial private records. Review the manifest, receipt and summary for confidentiality, completeness and scope before any authorized transfer. Verification checks file hashes, numeric invariants and derived summaries. It cannot independently rerun missing weights, private predictions, scorer inputs, calibration or CUDA instruction inspection. No transfer, scoring decision or scientific gate follows automatically.
+After a complete V0, V1 or V2, the launcher replays the private group, builds a candidate in ignored storage and verifies it before publishing. Return only the printed `reports/exp025v/group_<phase>_<timestamp>/` directory, including `workers/`. It contains only the referenced successful attempts. Private request files, deltas, logs, failed attempts and unindexed work stay under `experiments/exp025v/outputs/`. Standalone diagnostics stay private.
+
+If packaging was interrupted **after** private `complete.json` was written, recover without repeating any GPU work. Set `GROUP` to the original private group. Publication refuses incomplete, altered or already published groups.
+
+```bash
+"$RUNTIME_PY" -B -m "$BATCH" inspect "$GROUP" &&
+  "$RUNTIME_PY" -B -m "$BATCH" publish "$GROUP"
+```
+
+Keep outputs and reports on the same filesystem for atomic publication. Inspect the verified report again and review every file for confidentiality, redistribution, size and scope before any approved transfer. Verification checks hashes, numeric invariants and derived summaries. It cannot independently replay missing private assets, scoring or CUDA instructions. No automatic synchronization or scientific approval follows.

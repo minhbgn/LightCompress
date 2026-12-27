@@ -124,8 +124,17 @@ def summary(state):
     return '\n\n'.join(lines)+'\n'
 
 
+def checkpoint(path):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size < 8*2**20,
+            'Invalid private receipt')
+    state = read(path)
+    validate(state)
+    return state
+
+
 def publish(path, state):
     validate(state)
+    require(state['status'] == 'completed', 'Incomplete attempt stays private')
     path.mkdir(parents=True)
     write(path/'receipt.json', state)
     (path/'summary.md').write_text(summary(state))

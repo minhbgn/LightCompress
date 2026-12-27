@@ -142,10 +142,15 @@ def run(args):
                 pass
         proc.join()
         state.update(seconds=monotonic()-start, exit_code=proc.exitcode)
-        out = ROOT/'reports'/'exp025v'/name
-        evidence.publish(out, state)
-        print(out)
+        out = private/'receipt.json'
+        write(out, state)
+        print('Private receipt', out, flush=True)
+        evidence.checkpoint(out)
     require(state['status'] == 'completed', 'Attempt stopped. Inspect preserved private logs.')
+
+
+def load_attempt(path):
+    return evidence.checkpoint(path) if path.is_file() else evidence.verify(path)
 
 
 def main():
@@ -180,11 +185,11 @@ def main():
         from .assets import inspect
         result = inspect(args.model,args.root,args.revision)[1]
     elif args.action == 'verify':
-        result = evidence.summary(evidence.verify(args.folder))
+        result = evidence.summary(load_attempt(args.folder))
     else:
         cells = []
         for path in args.folders:
-            state = evidence.verify(path)
+            state = load_attempt(path)
             require(state['status'] == 'completed' and state['plan']['stage'] == 'quality',
                     'Expected complete quality cells')
             cells.append(dict(state['plan'], result=state['device']['result'],

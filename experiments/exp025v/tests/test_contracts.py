@@ -138,10 +138,17 @@ class Contracts(TestCase):
             s.pop('device')
             s['status'] = 'timeout'
             path = Path(d)/'bundle'
-            evidence.publish(path,s)
-            self.assertEqual(evidence.verify(path),s)
-            with self.assertRaises(FileExistsError):
+            c.write(Path(d)/'receipt.json',s)
+            self.assertEqual(evidence.checkpoint(Path(d)/'receipt.json'),s)
+            with self.assertRaisesRegex(ValueError, 'stays private'):
                 evidence.publish(path,s)
+            self.assertFalse(path.exists())
+            # Old partial bundles remain verifiable.
+            path.mkdir()
+            c.write(path/'receipt.json',s)
+            (path/'summary.md').write_text(evidence.summary(s))
+            c.write(path/'manifest.json',{n:c.sha(path/n) for n in ('receipt.json','summary.md')})
+            self.assertEqual(evidence.verify(path),s)
             (path/'summary.md').write_text('tamper')
             with self.assertRaises(ValueError):
                 evidence.verify(path)

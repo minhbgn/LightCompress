@@ -1,6 +1,7 @@
 """One foreground command per A100 phase. Workers keep their original isolation."""
 import argparse
 from collections import defaultdict
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 import json
 import os
@@ -9,7 +10,7 @@ import re
 from statistics import median
 import subprocess
 import sys
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from time import monotonic
 
 from . import evidence
@@ -143,7 +144,7 @@ def make_group(phase, config, base, packages):
     jobs = schedule(phase, models, modes)
     files = sources()
     joint = dict(files, joint=sha(JOINT), triton=sha(KERNEL)) if phase == 'v0' else None
-    return dict(format='exp025v_group_v1', phase=phase, models=models, modes=modes,
+    return dict(format='exp025v_group_v2', phase=phase, models=models, modes=modes,
                 minutes=minutes, config=digest(config), packages=packages,
                 source=digest(files), compare_source=digest(joint) if joint else None,
                 inputs=bind_inputs(base, jobs))
@@ -242,7 +243,11 @@ def launch(req, proposed, interpreter, gpu, work, hardware=None):
 def process(folder, group, execute=None, deadline=None):
     """Verify a contiguous prefix. Only an explicit launch may extend it."""
     jobs = schedule(group['phase'], group['models'], group['modes'])
-    require(group['format'] == 'exp025v_group_v1' and not folder.is_symlink(), 'Invalid group')
+    legacy = group['format'] == 'exp025v_group_v1'
+    private = not legacy and folder.absolute().parent == PRIVATE
+    require((legacy or group['format'] == 'exp025v_group_v2') and not folder.is_symlink()
+            and all(not (folder/name).is_symlink() for name in ('workers','group.json','complete.json')),
+            'Invalid group')
     entries = sorted(folder.glob('step-*.json'))
     complete = folder/'complete.json'
     require(len(entries) <= len(jobs) and
@@ -277,10 +282,12 @@ def process(folder, group, execute=None, deadline=None):
                              shared.get('hardware'))
         require(re.fullmatch(r'[0-9]{8}T[0-9]{6}_[0-9]{6}Z_'+job['stage'], attempt),
                 'Invalid attempt identifier')
-        bundle = folder.parent/attempt
-        print('Bundle', bundle, flush=True)
-        state = evidence.verify(bundle)
-        actual = dict(attempt=attempt, manifest=sha(bundle/'manifest.json'))
+        bundle = (folder.parent if legacy or private else folder/'workers')/attempt
+        require(not bundle.is_symlink(), 'Invalid attempt directory')
+        print('Attempt', bundle, flush=True)
+        state = evidence.checkpoint(bundle/'receipt.json') if private else evidence.verify(bundle)
+        actual = (dict(attempt=attempt, manifest=sha(bundle/'manifest.json')) if legacy
+                  else dict(attempt=attempt, receipt=sha(bundle/'receipt.json')))
         require(not prior or link == actual, 'Changed worker bundle')
         require(state['status'] == 'completed' and
                 (not execute or state['reviewed_digest'] == digest(proposed)), 'Worker plan mismatch')
@@ -302,6 +309,11 @@ def process(folder, group, execute=None, deadline=None):
         links.append(actual)
     done = dict(group=digest(group), steps=digest(links), count=len(links),
                 worker_seconds=seconds, matrices=summaries)
+    if not legacy and not private:
+        require(complete.is_file() and {f.name for f in folder.iterdir()} ==
+                {'group.json', 'complete.json', 'workers', *(step.name for step in entries)}
+                and {f.name for f in (folder/'workers').iterdir()} == {link['attempt'] for link in links},
+                'Incomplete or unexpected report contents')
     if complete.exists():
         require(read(complete) == done, 'Group summary drift')
     elif execute:
@@ -311,9 +323,41 @@ def process(folder, group, execute=None, deadline=None):
     return complete.exists()
 
 
+def publish_group(folder):
+    """Replay before and after packaging. Only a complete group becomes visible."""
+    folder = folder.absolute()
+    require(folder.parent == PRIVATE and not folder.is_symlink() and
+            re.fullmatch(r'group_v[012]_[0-9]{8}T[0-9]{6}_[0-9]{6}Z', folder.name),
+            'Expected a private phase group')
+    group = read(folder/'group.json')
+    target = REPORTS/folder.name
+    require(not target.exists() and not target.is_symlink(), 'Report already exists')
+    require(group['format'] == 'exp025v_group_v2' and folder.name.startswith('group_'+group['phase']+'_')
+            and (folder/'complete.json').is_file(), 'Need a completed private group')
+    with TemporaryDirectory(dir=folder) as tmp, redirect_stdout(None):
+        require(process(folder, group), 'Incomplete group')
+        stage = Path(tmp)/folder.name
+        stage.mkdir()
+        write(stage/'group.json', group)
+        write(stage/'complete.json', read(folder/'complete.json'))
+        for step in sorted(folder.glob('step-*.json')):
+            link = read(step)
+            attempt = link['attempt']
+            require(re.fullmatch(r'[0-9]{8}T[0-9]{6}_[0-9]{6}Z_[a-z]+', attempt), 'Invalid attempt')
+            state = evidence.checkpoint(PRIVATE/attempt/'receipt.json')
+            evidence.publish(stage/'workers'/attempt, state)
+            write(stage/step.name, link)
+        require(process(stage, group), 'Incomplete staged group')
+        REPORTS.mkdir(parents=True, exist_ok=True)
+        stage.rename(target)
+    print('Verified report', target, flush=True)
+    return target
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action',required=True)
+    sub.add_parser('publish').add_argument('folder', type=Path)
     sub.add_parser('inspect').add_argument('folder', type=Path)
     for phase in PHASES:
         command = sub.add_parser(phase)
@@ -327,6 +371,9 @@ def main():
         command.add_argument('--resume',type=Path)
     args = parser.parse_args()
     phase = args.action
+    if phase == 'publish':
+        publish_group(args.folder)
+        return
     if phase == 'inspect':
         if not process(args.folder,read(args.folder/'group.json')):
             raise SystemExit(2)
@@ -358,18 +405,18 @@ def main():
     print('Check the config, inputs, worker ceilings and approvals. Phase digest',digest(group))
     if args.resume:
         folder = args.resume.absolute()
-        require(folder.parent == REPORTS and not folder.is_symlink()
+        require(folder.parent == PRIVATE and not folder.is_symlink()
                 and read(folder/'group.json') == group, 'Resume requires identical group and inputs')
-        require(not (folder/'complete.json').exists(), 'Already complete. Use inspect.')
+        require(not (folder/'complete.json').exists(), 'Already complete. Use inspect or publish.')
     else:
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ')
-        folder = REPORTS/f'group_{phase}_{stamp}'
+        folder = PRIVATE/f'group_{phase}_{stamp}'
     confirm('resume-'+phase if args.resume else phase)
     if not args.resume:
         folder.mkdir(parents=True)
         write(folder/'group.json',group)
     print('Group',folder,flush=True)
-    scratch = PRIVATE/folder.name
+    scratch = folder/'work'
     scratch.mkdir(parents=True,exist_ok=True)
     import fcntl
     with (scratch/'lock').open('a') as lock:
@@ -377,6 +424,7 @@ def main():
         deadline = monotonic()+60*args.budget if args.budget else None
         try:
             process(folder,group,(config,base,interpreters,args.gpu,scratch),deadline)
+            folder = publish_group(folder)
         finally:
             print(f'Inspect from LLMC root with python -B -m experiments.exp025v.batch inspect '
                   f'{folder.relative_to(ROOT) if folder.is_relative_to(ROOT) else folder}',flush=True)

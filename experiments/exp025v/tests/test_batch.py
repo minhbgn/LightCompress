@@ -63,6 +63,8 @@ class Batch(TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.count = 0
+        self.enterContext(mock.patch.object(b,'PRIVATE',self.root))
+        self.enterContext(mock.patch.object(b,'REPORTS',self.root/'reports'))
         for item in (mock.patch.object(b,'sources',side_effect=dict),
                      mock.patch.object(workflow,'sources',side_effect=dict),
                      mock.patch.object(b,'confirm'), mock.patch.object(b,'launch',side_effect=self.fake),
@@ -75,7 +77,7 @@ class Batch(TestCase):
         with mock.patch.object(b,'bind_inputs',side_effect=lambda _,jobs:
                 {b.input_name(j):H for j in jobs if b.input_name(j)}):
             self.group = b.make_group(phase,config,self.root,self.packages)
-        self.folder = self.root/phase
+        self.folder = self.root/f'group_{phase}_20261226T000000_000000Z'
         self.folder.mkdir()
         c.write(self.folder/'group.json',self.group)
         self.execute = config,self.root,self.packages,0,self.root
@@ -88,7 +90,9 @@ class Batch(TestCase):
                      environment=dict(errors=[],package_digest=H),seconds=1,sampled_device_mib=1,
                      exit_code=0,status='completed',device=dict(total=1000,limit=900,peak=50,
                      reserved=60,capability=[8,0],result=result(p)))
-        evidence.publish(self.root/attempt,state)
+        (self.root/attempt).mkdir()
+        c.write(self.root/attempt/'receipt.json',state)
+        (self.root/attempt/'private.log').write_text('private fixture')
         return attempt
 
     def test_all_groups_and_replay(self):
@@ -98,6 +102,15 @@ class Batch(TestCase):
             self.assertTrue(b.process(self.folder,self.group,self.execute))
             self.assertTrue(b.process(self.folder,c.read(self.folder/'group.json')))
             self.assertEqual(self.count-start,n)
+            report = b.publish_group(self.folder)
+            self.assertTrue(b.process(report,c.read(report/'group.json')))
+            self.assertEqual(len(list((report/'workers').iterdir())), n)
+            self.assertFalse(list(report.rglob('private.log')))
+            (report/'extra.log').write_text('unexpected')
+            with self.assertRaisesRegex(ValueError,'report contents'):
+                b.process(report,self.group)
+            with self.assertRaisesRegex(ValueError,'already exists'):
+                b.publish_group(self.folder)
         self.assertEqual(len(c.read(self.folder/'complete.json')['matrices']),4)
         prompts = [v.args[0] for v in b.confirm.call_args_list]
         self.assertEqual(prompts.count('13b'),1)
@@ -141,9 +154,7 @@ class Batch(TestCase):
             interpreters.append(cmd[0])
             with mock.patch.object(b.sys,'argv',cmd[3:]):
                 run.main()
-        for item in (mock.patch.object(b,'REPORTS',self.root),
-                     mock.patch.object(b,'PRIVATE',self.root/'private'),
-                     mock.patch.object(b,'ROOT',Path.cwd()),
+        for item in (mock.patch.object(b,'ROOT',Path.cwd()),
                      mock.patch.object(b.os,'umask'),
                      mock.patch.object(b.sys.stdin,'isatty',return_value=True),
                      mock.patch.object(b,'preflight',return_value=dict(vllm085=H,export=H)),
@@ -158,6 +169,9 @@ class Batch(TestCase):
         with mock.patch.object(b.sys,'argv',args), self.assertRaisesRegex(ValueError,'pause'):
             b.main()
         folder, = self.root.glob('group_*')
+        self.assertFalse(b.REPORTS.exists())
+        with self.assertRaisesRegex(ValueError,'completed private group'):
+            b.publish_group(folder)
         with mock.patch.object(b.sys,'argv',['batch','inspect',str(folder)]), self.assertRaises(SystemExit) as stop:
             b.main()
         self.assertEqual(stop.exception.code,2)
@@ -165,6 +179,8 @@ class Batch(TestCase):
             b.main()
         with mock.patch.object(b.sys,'argv',['batch','inspect',str(folder)]):
             b.main()
+        self.assertTrue((b.REPORTS/folder.name/'complete.json').is_file())
+        self.assertFalse((b.REPORTS/folder.name/'work').exists())
         self.assertEqual(interpreters,[b.sys.executable,'/fake/export',b.sys.executable,b.sys.executable])
 
     def test_tamper_prevents_continuation(self):
@@ -176,9 +192,21 @@ class Batch(TestCase):
         self.assertFalse(b.process(self.folder,self.group))
         b.launch.side_effect = self.fake
         b.process(self.folder,self.group,self.execute)
-        (self.root/'20261226T000000_000001Z_probe'/'summary.md').write_text('tamper')
+        with mock.patch.object(evidence, 'publish', side_effect=OSError('interrupted')):
+            with self.assertRaises(OSError):
+                b.publish_group(self.folder)
+        self.assertFalse(b.REPORTS.exists())
+        (self.root/'20261226T000000_000001Z_probe'/'receipt.json').write_text('tamper')
         with self.assertRaises(ValueError):
             b.process(self.folder,self.group)
+
+        with self.assertRaises(ValueError):
+            b.publish_group(self.folder)
+        self.assertFalse(b.REPORTS.exists())
+
+    def test_legacy_group_still_readable(self):
+        self.setup_phase('v0')
+        self.assertFalse(b.process(self.folder,dict(self.group,format='exp025v_group_v1')))
 
     def test_budget_and_scope(self):
         self.setup_phase('v1')
