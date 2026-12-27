@@ -133,6 +133,8 @@ Inspect both `*-preview.json` reports, particularly wheel sources, hashes, the C
 
 ### 4. Verify both environments
 
+If `pip check` reports `decord 0.6.0 is not supported on this platform`, follow the [Decord metadata repair](environments/DECORD.md), then repeat this entire step. A successful inventory or preview alone does not establish that both dependency checks passed.
+
 The launcher inventories both roles even for V0. These checks hide the GPU for each import process only. They do not load weights. The GPU extension and actual kernel launches are checked separately by V0.
 
 ```bash
