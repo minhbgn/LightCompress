@@ -42,6 +42,36 @@ class Tensors(TestCase):
         with self.assertRaises(ValueError):
             oracle(a,w,s,r,None,torch.bfloat16)
 
+    def test_bias_rounding_and_strict_gate(self):
+        from ..cutlass_probe import oracle, _check_bias
+        a = torch.ones((1, 1), dtype=torch.int8)
+        # 256 * (1 + 2^-13) * (1 - 2^-13) - 256 = -2^-18.
+        # An intermediate FP32 product instead rounds to 256 and cancels.
+        r = torch.tensor([[1 - 2**-13]])
+        s = torch.tensor([[256 * (1 + 2**-13)]])
+        for dtype in (torch.float16, torch.bfloat16):
+            bias = torch.tensor([-256.], dtype=dtype)
+            expected = torch.tensor([[-2**-18]], dtype=dtype)
+            split = (s*r + bias).to(dtype)
+            self.assertEqual(split.item(), 0.)
+            with mock.patch('torch.addcmul', return_value=split), mock.patch('builtins.print') as log:
+                self.assertTrue(torch.equal(oracle(a, a, r, s, bias, dtype), expected))
+                _check_bias(expected, a, a, r, s, bias, dtype, report=True)
+                self.assertIn('mismatches=0 old_addcmul_mismatches=1', log.call_args.args[0])
+                with self.assertRaisesRegex(ValueError, 'Bias epilogue drift'):
+                    _check_bias(split, a, a, r, s, bias, dtype)
+                self.assertIn('mismatches=1 old_addcmul_mismatches=0', log.call_args.args[0])
+
+    def test_bias_output_rounds_through_fp32(self):
+        from ..cutlass_probe import oracle
+        a = torch.ones((1, 1), dtype=torch.int8)
+        for dtype, bits in ((torch.float16, 11), (torch.bfloat16, 8)):
+            # Half an FP32 ulp above an output midpoint rounds back to the
+            # midpoint in FP32, then to the even output value.
+            s = torch.tensor([[1 + 2**-bits]])
+            bias = torch.tensor([2**-24], dtype=dtype)
+            self.assertEqual(oracle(a, a, torch.ones_like(s), s, bias, dtype).item(), 1.)
+
     def test_extremes(self):
         from ..cutlass_probe import oracle
         a = torch.full((1,6144), -127, dtype=torch.int8)
